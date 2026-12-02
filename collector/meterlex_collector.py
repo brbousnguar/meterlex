@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Iterator, Optional
 from urllib.parse import urlparse
 
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 BATCH = 1000               # turns per POST
 SPOOL_MAX = 500_000        # unsent turns kept on disk before the oldest are dropped
 HOME = Path.home()
@@ -1529,6 +1529,31 @@ def key_usage(stats: dict, caps: dict) -> list:
     return keys
 
 
+PERIODS = {"monthly_period": "monthly", "annual_period": "annual"}
+
+
+def plan_billing(sub: dict) -> dict:
+    """How the plan is billed and how often its credits refresh (#103): a yearly
+    plan can still refresh every month. The next invoice gives the price (tax
+    included) and the renewal. Whatever the subscription doesn't say is left out."""
+    out = {}
+    for field, name in (("billing_period", "billing"), ("character_refresh_period", "refresh")):
+        if sub.get(field) in PERIODS:
+            out[name] = PERIODS[sub[field]]
+    invoice = sub.get("next_invoice") if isinstance(sub.get("next_invoice"), dict) else {}
+    for field, name in (("next_payment_attempt_unix", "renews_at"), ("amount_due_cents", "price_cents")):
+        try:
+            n = int(invoice[field])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if n >= 0:
+            out[name] = n
+    currency = str(sub.get("currency") or "").lower()
+    if len(currency) == 3 and currency.isalpha() and currency.isascii():
+        out["currency"] = currency
+    return out
+
+
 def credit_reading(sub: dict, stats: dict, now: float, keys: Optional[list] = None) -> Optional[dict]:
     """The subscription's count and the daily stats, as one reading."""
     try:
@@ -1549,6 +1574,7 @@ def credit_reading(sub: dict, stats: dict, now: float, keys: Optional[list] = No
                "ts": datetime.fromtimestamp(now, tz=timezone.utc).isoformat(), "days": days}
     if sub.get("tier"):
         reading["plan"] = str(sub["tier"])
+    reading.update(plan_billing(sub))
     if keys is not None:
         reading["keys"] = keys
     return reading

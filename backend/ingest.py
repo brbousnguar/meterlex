@@ -397,6 +397,8 @@ MAX_CREDITS_PER_BATCH = 50
 MAX_CREDIT_DAYS = 400
 MAX_CREDIT_KEYS = 50
 _KEY_NAME = re.compile(r"^[^\x00-\x1f\x7f]{1,64}$")
+_PERIODS = {"monthly", "annual"}    # a plan's billing and its credits' refresh (#103)
+_CURRENCY = re.compile(r"^[a-z]{3}$")
 MAX_USAGE_HOURS = 48     # the usage hours of a reading's day (#89)
 
 
@@ -438,6 +440,16 @@ def ingest_credits(session: Session, machine: Machine, readings: list) -> dict:
                         for k in keys]
                 if any(not _KEY_NAME.match(name) for name, _, _ in keys) or len({n for n, _, _ in keys}) < len(keys):
                     raise ValueError("key name")
+            billing, refresh = raw.get("billing"), raw.get("refresh")   # collectors before 0.11 send none
+            if any(v is not None and v not in _PERIODS for v in (billing, refresh)):
+                raise ValueError("period")
+            renews = raw.get("renews_at")
+            if renews is not None:
+                renews = datetime.fromtimestamp(float(renews), tz=timezone.utc).replace(tzinfo=None)
+            price = None if raw.get("price_cents") is None else _count(raw["price_cents"])
+            currency = raw.get("currency")
+            if currency is not None and not _CURRENCY.match(str(currency)):
+                raise ValueError("currency")
         except (KeyError, TypeError, ValueError, OverflowError, OSError):
             counts["rejected"] += 1
             continue
@@ -465,7 +477,9 @@ def ingest_credits(session: Session, machine: Machine, readings: list) -> dict:
             counts["unchanged"] += 1
             continue
         session.add(CreditReading(provider=provider, used=used, limit=limit, resets_at=resets, ts=ts,
-                                  machine=machine.name, plan=str(plan) if plan else None))
+                                  machine=machine.name, plan=str(plan) if plan else None,
+                                  billing=billing, refresh=refresh, renews_at=renews, price_cents=price,
+                                  currency=str(currency) if currency else None))
         session.flush()
         counts["inserted"] += 1
     session.commit()

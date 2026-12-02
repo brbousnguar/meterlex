@@ -342,6 +342,17 @@ export type Credits = {
   days?: { day: string; used: number; current: boolean; future: boolean }[];
   /** the month by API key, most used first (#99); empty before the collector sends them */
   keys?: CreditKey[];
+  /** how the plan is billed, as the provider says (#103): a yearly plan can still refresh its credits every month */
+  billing?: {
+    period: "annual" | "monthly" | null;
+    refresh: "monthly" | "annual" | null;
+    renews_at: string | null;
+    /** the next invoice, tax included */
+    price_cents: number | null;
+    currency: string | null;
+  } | null;
+  /** the month's limit as the plan's own credits plus what the month before carried over (#103) */
+  split?: { plan: number; carried: number; plan_used_pct: number | null } | null;
 };
 
 /** One API key's month against its own cap, set on the collector since ElevenLabs doesn't say it (#99). */

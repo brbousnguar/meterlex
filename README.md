@@ -294,8 +294,17 @@ turns.
 The **Credits** tab shows the month, from one reset to the next (the same day
 and time a calendar month apart). It keeps clear of the Claude quota:
 
+- the plan as ElevenLabs reports it: how it is billed and how often its credits
+  refresh (a yearly plan still refreshes them every month), its price with tax
+  and the day it renews (collector 0.11 or later);
 - the share of the month's credits used against the share of the month gone,
   on the same meter as the Claude week, and the pace chip;
+- the month's limit split into the plan's own credits and the credits the month
+  before left unused and carried over, with the share of the plan's own credits
+  used. ElevenLabs doesn't tell the two apart: the plan's credits are a month's
+  limit at its start less what the month before left at its last reading (taken
+  within a day of its end), the largest such figure of the last four months on
+  the same tier, since a late reading or expired credits only make it smaller;
 - "at this rate, used up <day>, N before the reset", or "N% by the reset",
   from the month's own rate (credits from the reset to the last reading),
   once the month is a day old;

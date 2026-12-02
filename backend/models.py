@@ -153,6 +153,13 @@ class CreditReading(SQLModel, table=True):
     ts: datetime = Field(index=True)    # when it was read, naive UTC
     machine: str = Field(default=HUB_MACHINE)
     plan: Optional[str] = None          # the provider's tier, e.g. creator
+    # how the plan is billed and how often its credits refresh (#103): a yearly
+    # plan can still refresh its credits every month; collectors before 0.11 send none
+    billing: Optional[str] = None       # annual | monthly
+    refresh: Optional[str] = None       # monthly | annual
+    renews_at: Optional[datetime] = None  # the next invoice, naive UTC
+    price_cents: Optional[int] = None   # what that invoice charges, tax included
+    currency: Optional[str] = None      # usd
 
 
 class CreditDay(SQLModel, table=True):

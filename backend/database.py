@@ -54,6 +54,12 @@ def _migrate_columns(target):
             conn.exec_driver_sql("ALTER TABLE quota_readings ADD COLUMN plan VARCHAR")
         if quota_cols and "fresh" not in quota_cols:
             conn.exec_driver_sql("ALTER TABLE quota_readings ADD COLUMN fresh BOOLEAN NOT NULL DEFAULT 0")
+        # how a credits plan is billed (#103)
+        credit_cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(credit_readings)")}
+        for col, kind in (("billing", "VARCHAR"), ("refresh", "VARCHAR"), ("renews_at", "DATETIME"),
+                          ("price_cents", "INTEGER"), ("currency", "VARCHAR")):
+            if credit_cols and col not in credit_cols:
+                conn.exec_driver_sql(f"ALTER TABLE credit_readings ADD COLUMN {col} {kind}")
         # Claude Code records HEAD outside a repository; collectors 0.2.0 sent it
         conn.exec_driver_sql("UPDATE usage_turns SET branch = NULL WHERE branch = 'HEAD'")
         # Rows ingested before ids were canonicalised: one model, one name.

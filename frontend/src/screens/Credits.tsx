@@ -56,6 +56,12 @@ function ElevenLabs({ onMonth }: { onMonth: (m: CreditsMonth | null) => void }) 
   return <div className="quota credits"><Month c={c} /></div>;
 }
 
+/** An amount in cents, whole units without decimals: 26400 usd → $264. */
+function money(cents: number, currency: string): string {
+  return new Intl.NumberFormat("en-US", { style: "currency", currency: currency.toUpperCase(),
+    minimumFractionDigits: cents % 100 ? 2 : 0, maximumFractionDigits: 2 }).format(cents / 100);
+}
+
 function Month({ c }: { c: CreditsData }) {
   const tz = c.tz;
   const when = (iso: string) => new Date(iso).toLocaleString("en-GB", {
@@ -67,6 +73,15 @@ function Month({ c }: { c: CreditsData }) {
   const used = c.used ?? null;
   const limit = c.limit ?? 0;
   const plan = `${c.label}${c.plan_label ? ` ${c.plan_label}` : ""}`;
+  // a yearly plan still refreshes its credits every month (#103): say both, as the provider does
+  const b = c.billing ?? null;
+  const billed = b?.period === "annual" ? "yearly plan" : b?.period === "monthly" ? "monthly plan" : null;
+  const refresh = b?.refresh === "monthly" ? "credits refresh monthly" : b?.refresh === "annual" ? "credits refresh yearly" : null;
+  const kicker = billed || refresh ? [plan, billed, refresh].filter(Boolean).join(" · ") : `${plan}, this month`;
+  const price = b?.price_cents != null && b.currency ? money(b.price_cents, b.currency) : null;
+  const renews = b?.renews_at
+    ? `${dayDate(b.renews_at)} ${new Date(b.renews_at).toLocaleDateString("en-GB", { timeZone: tz, year: "numeric" })}` : null;
+  const split = c.split ?? null;
   const tone = p?.status === "ahead" ? "over" : p?.status === "behind" ? "under" : undefined;
   const early = p?.runs_out_at ? (Date.parse(w.reset) - Date.parse(p.runs_out_at)) / 86_400_000 : null;
   const monthUsed = (c.days ?? []).reduce((a, d) => a + d.used, 0);
@@ -91,7 +106,7 @@ function Month({ c }: { c: CreditsData }) {
     <>
       <section className="reading">
         <div className="reading-label">
-          {plan}, this month · resets {when(w.reset)} · {left(w.days_left)} left
+          {kicker} · resets {when(w.reset)} · {left(w.days_left)} left
         </div>
         <div className="quota-figure">
           <span className="quota-pct">{c.used_pct == null ? "—" : `${c.used_pct.toFixed(0)}%`}</span>
@@ -100,6 +115,13 @@ function Month({ c }: { c: CreditsData }) {
               : <>of the month's credits used · {w.elapsed_pct.toFixed(0)}% of the month gone</>}
           </span>
         </div>
+        {split && (
+          <div className="reading-split">
+            {fmtInt(limit)} this month: <b>{fmtInt(split.plan)}</b> from the plan
+            {split.carried > 0 && <> + <b>{fmtInt(split.carried)}</b> carried over</>}
+            {split.plan_used_pct != null && <> · <b>{split.plan_used_pct.toFixed(0)}%</b> of the plan&apos;s own credits used</>}
+          </div>
+        )}
         <Meter used={c.used_pct ?? null} elapsed={w.elapsed_pct} projected={p?.projected_pct ?? null}
                anchored={used !== null} live span="month" alarm={(c.used_pct ?? 0) >= ALARM_PCT} />
         <div className="reading-meta">
@@ -121,6 +143,13 @@ function Month({ c }: { c: CreditsData }) {
             </span>
           ) : p?.projected_pct != null && (
             <span className="rank-sub">at this rate, {p.projected_pct.toFixed(0)}% by the reset</span>
+          )}
+          {(price || renews) && (
+            <span className="rank-sub">
+              {billed ? `${billed[0].toUpperCase()}${billed.slice(1)}` : "Plan"}
+              {price && `, ${price}${b?.period === "annual" ? " a year" : b?.period === "monthly" ? " a month" : ""}`}
+              {renews && `, renews ${renews}`}
+            </span>
           )}
           <span className="rank-sub">read {when(r.at)} on <span className="mono">{r.machine}</span></span>
         </div>
@@ -199,7 +228,11 @@ function Month({ c }: { c: CreditsData }) {
         leaves that machine. A month runs from one reset to the next; the pace is an even month, and
         the projection carries the month's own rate, from the reset to the last reading, on to the
         next reset. Use by key comes from the same usage stats, by key name. ElevenLabs doesn&apos;t
-        report a key&apos;s cap, so the caps are the ones set on the collector.
+        report a key&apos;s cap, so the caps are the ones set on the collector. A yearly plan still
+        refreshes its credits every month, and a month&apos;s limit also holds the credits the month
+        before left unused. ElevenLabs doesn&apos;t tell the two apart, so the plan&apos;s own credits
+        are a month&apos;s limit less what the month before left at its last reading, the largest
+        such figure of the last four months; the rest is what was carried over.
       </p>
     </>
   );
