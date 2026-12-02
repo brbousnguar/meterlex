@@ -684,6 +684,19 @@ def test_a_credit_reading_carries_the_count_and_the_days():
     assert mc.credit_reading({"tier": "free"}, STATS, 0) is None
 
 
+def test_a_credit_reading_says_how_the_plan_is_billed():
+    yearly = {**SUBSCRIPTION, "billing_period": "annual_period", "character_refresh_period": "monthly_period",
+              "currency": "USD", "next_invoice": {"amount_due_cents": 26400, "subtotal_cents": 22000,
+                                                 "next_payment_attempt_unix": 1_827_326_876}}
+    r = mc.credit_reading(yearly, STATS, 1_761_350_400.0)
+    assert (r["billing"], r["refresh"], r["price_cents"], r["renews_at"], r["currency"]) == \
+        ("annual", "monthly", 26400, 1_827_326_876, "usd")
+    odd = {**SUBSCRIPTION, "billing_period": "weekly", "currency": "dollars", "next_invoice": {"amount_due_cents": "x"}}
+    r = mc.credit_reading(odd, STATS, 0)
+    assert not {"billing", "refresh", "price_cents", "renews_at", "currency"} & set(r)
+    assert not {"billing", "refresh"} & set(mc.credit_reading(SUBSCRIPTION, STATS, 0))
+
+
 def test_run_sends_the_credits_every_fifteen_minutes(tmp_path, monkeypatch):
     monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
     monkeypatch.setenv("METERLEX_HOME", str(tmp_path))

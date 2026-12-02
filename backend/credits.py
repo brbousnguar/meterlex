@@ -10,6 +10,15 @@ Each API key can have its own monthly cap (#99), and a capped key stops while
 the account still has credits. So the month is also given by key, each laid
 against its own cap the same way: the share used, the pace, and when it
 reaches the cap at this month's rate.
+
+A month's limit can hold more than the plan gives (#103): ElevenLabs carries the
+credits a month left unused into the next one. Nothing in its API tells the two
+apart, so the plan's own credits are worked out from the readings: a month's
+limit at its start, less what the month before left unused at its last reading.
+A late last reading or carried credits that expired can only make that figure
+smaller, so the largest one of the last few months on the same tier is taken.
+The rest of the limit is what was carried over. The plan's billing (a yearly
+plan still refreshes its credits every month) is given as the API reports it.
 """
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional
@@ -25,6 +34,8 @@ PACE_BAND = 2.0                     # points either side of the pace that read a
 STALE_AFTER = timedelta(hours=1)    # the collector reads every 15 minutes
 MIN_FOR_PROJECTION = DAY            # a rate from less than a day of the month is noise
 RECENT_DAYS = 7
+PLAN_MONTHS = 4                     # months whose plan credits are compared (#103)
+LAST_READ_GAP = DAY                 # a month's last reading this close to its end tells what it left
 
 
 def _iso(dt: Optional[datetime]) -> Optional[str]:
@@ -100,6 +111,33 @@ def _keys(session: Session, provider: str, resets_at: datetime, start: datetime,
     return out
 
 
+def plan_credits(session: Session, r: CreditReading) -> Optional[int]:
+    """The plan's own credits a month, from the months before the reading's (see the top), or None."""
+    since = r.ts - timedelta(days=31 * (PLAN_MONTHS + 2))
+    rows = session.exec(select(CreditReading).where(
+        CreditReading.provider == r.provider, CreditReading.ts >= since, CreditReading.ts <= r.ts,
+    ).order_by(CreditReading.ts)).all()
+    months: dict = {}                   # resets_at → [first reading, last reading]
+    for x in rows:
+        months.setdefault(x.resets_at, [x, x])[1] = x
+    order = sorted(months, key=lambda k: months[k][0].ts)
+    found = []
+    for before, month in zip(order, order[1:]):
+        last, first = months[before][1], months[month][0]
+        if first.plan != r.plan or month_before(month) - last.ts > LAST_READ_GAP:
+            continue
+        found.append(first.limit - max(0, last.limit - last.used))
+    best = max(found[-PLAN_MONTHS:], default=None)
+    return best if best and 0 < best <= r.limit else None
+
+
+def billing(r: CreditReading) -> Optional[dict]:
+    if not (r.billing or r.refresh):
+        return None
+    return {"period": r.billing, "refresh": r.refresh, "renews_at": _iso(r.renews_at),
+            "price_cents": r.price_cents, "currency": r.currency}
+
+
 def view(session: Session, now: datetime, tz: ZoneInfo, provider: str = "elevenlabs") -> dict:
     out = {"now": _iso(now), "tz": str(tz), "provider": provider, "label": PROVIDERS[provider],
            "reading": None, "keys": []}
@@ -125,7 +163,12 @@ def view(session: Session, now: datetime, tz: ZoneInfo, provider: str = "elevenl
         "window": {"start": _iso(start), "reset": _iso(reset), "elapsed_pct": elapsed_pct,
                    "days_left": days_left, "reset_passed": passed},
         "used": used, "limit": limit, "left": left, "used_pct": used_pct,
+        "billing": billing(r), "split": None,
     })
+    plan = None if passed else plan_credits(session, r)
+    if plan:
+        out["split"] = {"plan": plan, "carried": limit - plan,
+                        "plan_used_pct": round(100 * used / plan, 1) if used is not None else None}
 
     # the pace is an even month; the rate is the month's own, from the reset to the reading
     pace = None

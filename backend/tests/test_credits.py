@@ -150,3 +150,63 @@ def test_a_key_at_its_cap_is_used_up_and_keys_end_with_their_month(session):
     ingest.ingest_credits(session, m, [_reading(read, 60_000, keys=[{**SITE, "used": 60_000}])])
     assert credits.view(session, read, PARIS)["keys"][0]["runs_out_at"] == "2026-10-18T10:06:00Z"
     assert credits.view(session, RESET + timedelta(minutes=10), PARIS)["keys"] == []
+
+
+def _month(m, session, reset, limit, readings, plan="creator", **extra):
+    """Readings of one month: (ts, used) pairs."""
+    rows = [{**_reading(ts, used, limit=limit, reset=reset), "plan": plan, **extra} for ts, used in readings]
+    assert ingest.ingest_credits(session, m, rows)["inserted"] == len(rows)
+
+
+def test_the_plan_billing_is_stored_and_given_back(session):
+    m = _machine(session)
+    read = START + timedelta(days=2)
+    yearly = {"billing": "annual", "refresh": "monthly", "renews_at": _epoch(datetime(2027, 11, 27, 13, 47)),
+              "price_cents": 26400, "currency": "usd"}
+    assert ingest.ingest_credits(session, m, [{**_reading(read, 10), **yearly}])["inserted"] == 1
+    b = credits.view(session, read, PARIS)["billing"]
+    assert b == {"period": "annual", "refresh": "monthly", "renews_at": "2027-11-27T13:47:00Z",
+                 "price_cents": 26400, "currency": "usd"}
+    bad = [{**_reading(read + timedelta(minutes=i + 1), 10), **change} for i, change in enumerate(
+        [{"billing": "weekly"}, {"refresh": "daily"}, {"currency": "USD"}, {"price_cents": -1}])]
+    assert ingest.ingest_credits(session, m, bad)["rejected"] == 4
+    assert credits.view(session, read, PARIS)["billing"]["period"] == "annual"
+
+
+def test_an_old_reading_has_no_billing_and_a_first_month_no_split(session):
+    m = _machine(session)
+    read = START + timedelta(days=2)
+    ingest.ingest_credits(session, m, [_reading(read, 10)])
+    v = credits.view(session, read, PARIS)
+    assert v["billing"] is None and v["split"] is None
+
+
+def test_the_month_splits_into_the_plans_credits_and_what_was_carried_over(session):
+    """The 2026-11-27 move to a yearly plan, as the readings saw it."""
+    m = _machine(session)
+    oct_reset, nov_reset, dec_reset = datetime(2026, 11, 8, 10, 6), datetime(2026, 12, 8, 10, 6), \
+        datetime(2026, 12, 27, 13, 47)
+    _month(m, session, oct_reset, 127_544, [(datetime(2026, 10, 25), 90_000), (datetime(2026, 11, 8, 10), 126_805)])
+    _month(m, session, nov_reset, 121_739, [(datetime(2026, 11, 8, 10, 15), 0), (datetime(2026, 11, 27, 13, 39), 32_143)])
+    now = datetime(2026, 12, 2, 14, 41)
+    _month(m, session, dec_reset, 210_596, [(datetime(2026, 11, 27, 13, 54), 0), (now, 10_941)])
+    v = credits.view(session, now, PARIS)
+    assert v["split"] == {"plan": 121_000, "carried": 89_596, "plan_used_pct": 9.0}
+    assert v["used_pct"] == 5.2                       # the big figure stays against all the month's credits
+
+    # a month whose last reading came days before its end tells nothing; carried credits that
+    # expired make a month's figure smaller, so the largest one stands
+    later = datetime(2027, 1, 27, 13, 47)
+    _month(m, session, later, 160_000, [(datetime(2026, 12, 27, 14), 0), (datetime(2026, 12, 28), 500)])
+    v = credits.view(session, datetime(2026, 12, 28), PARIS)
+    assert v["split"]["plan"] == 121_000 and v["split"]["carried"] == 39_000
+
+
+def test_a_split_needs_the_same_tier_and_a_last_reading_near_the_end(session):
+    m = _machine(session)
+    nov_reset, dec_reset = datetime(2026, 12, 8, 10, 6), datetime(2027, 1, 8, 10, 6)
+    _month(m, session, nov_reset, 121_739, [(datetime(2026, 11, 8, 10, 15), 0), (datetime(2026, 12, 1), 30_000)])
+    _month(m, session, dec_reset, 200_000, [(datetime(2026, 12, 8, 10, 20), 0)])
+    assert credits.view(session, datetime(2026, 12, 8, 11), PARIS)["split"] is None    # read a week early
+    _month(m, session, dec_reset, 200_000, [(datetime(2026, 12, 8, 10, 30), 10)], plan="pro")
+    assert credits.view(session, datetime(2026, 12, 8, 11), PARIS)["split"] is None

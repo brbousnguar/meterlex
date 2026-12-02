@@ -1,0 +1,3 @@
+### Added
+- Credits → ElevenLabs names the plan the way ElevenLabs reports it: billed yearly or monthly, how often the credits refresh, the price with tax and the renewal day. A yearly plan still refreshes its credits every month, so the month and its share stay as they were. Collector 0.11.0 sends the billing with each reading; the hub keeps it in five new nullable columns of `credit_readings` (#103)
+- The month's limit is split into the plan's own credits and the credits carried over from the month before, with the share of the plan's own credits used: on the 2026-11-27 move to a yearly plan, 210,596 = 121,000 from the plan + 89,596 carried over (#103)
