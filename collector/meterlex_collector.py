@@ -16,6 +16,8 @@ into what is sent. `run --dry-run` prints exactly what would go.
     python meterlex_collector.py probe        # read the Claude Max quota now, with one tiny headless call
     python meterlex_collector.py credits [--elevenlabs-env FILE] [--elevenlabs-cap NAME=CREDITS] [--openrouter-env FILE] [--openai-env FILE]
                                          # read the ElevenLabs credits and the prepaid balances now
+    python meterlex_collector.py pace KEY [--cost N]
+                                         # may an ElevenLabs key spend N credits now and stay under its track? exit 0 yes, 3 no
 
 One file, standard library only, Python 3.9+: macOS's own /usr/bin/python3 runs
 it, and so does `uv run meterlex_collector.py …` on Windows.
@@ -25,6 +27,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import platform
 import re
@@ -41,7 +44,7 @@ from pathlib import Path
 from typing import Iterator, Optional
 from urllib.parse import urlparse
 
-VERSION = "0.11.0"
+VERSION = "0.12.0"
 BATCH = 1000               # turns per POST
 SPOOL_MAX = 500_000        # unsent turns kept on disk before the oldest are dropped
 HOME = Path.home()
@@ -1688,6 +1691,114 @@ def cmd_credits(args) -> int:
     return 1 if failed else 0
 
 
+# ── pace gate ─────────────────────────────────────────────────────────────────
+# Every ElevenLabs spend keeps the month under its track (#105): the cap times
+# the share of the month gone, the NOW tick on the Credits page. `pace` reads the
+# month live and says whether a planned spend keeps both the key (its cap in
+# config.json "elevenlabs_caps") and the account (the month's limit, carry-over
+# included) at or under their tracks. The tools that spend credits run it first
+# and stop when it says no. It fails closed: no reading, or no cap for the key,
+# means no spend. ELEVENLABS_PACE_OK=1 lets one spend through, only with Brahim's OK.
+
+PACE_OVERRIDE = "ELEVENLABS_PACE_OK"
+PACE_OVER = 3
+
+
+def track_reaches(need: float, cap: float, start: int, end: int) -> Optional[int]:
+    """When a track (cap × share of the month gone) reaches need, as an epoch; None after the month's end."""
+    if cap <= 0:
+        return None
+    t = start + need / cap * (end - start)
+    return int(math.ceil(t)) if t <= end else None
+
+
+def pace_check(reading: dict, caps: dict, key: str, cost: int, now: float) -> dict:
+    """The verdict on spending cost credits on key now. Each line (the key, then the account) has
+    used, cap, track and ok; one over its track says when it fits again: later this month, or in the
+    next one, which starts at zero and is taken to be as long as this one. `fits` None = never (the
+    cost alone passes the cap)."""
+    end = int(reading["resets_at"])
+    start = month_before(end)
+    span = end - start
+    share = min(1.0, max(0.0, (now - start) / span))
+    used_by_key = {k["name"]: int(k["used"]) for k in reading.get("keys") or []}
+    lines = []
+    for name, used, cap in ((key, used_by_key.get(key, 0), int(caps[key])),
+                            ("account", int(reading["used"]), int(reading["limit"]))):
+        track = cap * share
+        line = {"name": name, "used": used, "cap": cap, "track": int(track), "ok": used + cost <= track}
+        if not line["ok"]:
+            when = track_reaches(used + cost, cap, start, end)
+            if when is None and cost <= cap:
+                when = end + int(math.ceil(cost / cap * span))
+            line["fits"] = when
+        lines.append(line)
+    over = [ln for ln in lines if not ln["ok"]]
+    fits = None if any(ln["fits"] is None for ln in over) else max((ln["fits"] for ln in over), default=int(now))
+    return {"ok": not over, "share": share, "start": start, "resets_at": end, "cost": cost,
+            "lines": lines, "fits": fits}
+
+
+def _when(ts: int) -> str:
+    dt = datetime.fromtimestamp(ts)
+    return f"{dt:%a} {dt.day} {dt:%b %H:%M}"
+
+
+def pace_text(v: dict) -> str:
+    out = [f"ElevenLabs pace: {100 * v['share']:.0f}% of the month gone "
+           f"({_when(v['start'])} to {_when(v['resets_at'])}), {v['cost']:,} credits planned"]
+    for ln in v["lines"]:
+        label = f"key {ln['name']}" if ln["name"] != "account" else "account"
+        text = (f"  {label}: {ln['used']:,} used + {v['cost']:,} = {ln['used'] + v['cost']:,}, "
+                f"track {ln['track']:,} of {ln['cap']:,}")
+        if ln["ok"]:
+            text += ", under it"
+        elif ln["fits"] is None:
+            text += ", over it, and the cost alone passes the cap: split the spend"
+        else:
+            text += (f", over by {ln['used'] + v['cost'] - ln['track']:,}; fits from {_when(ln['fits'])}"
+                     + (" (after the reset)" if ln["fits"] > v["resets_at"] else ""))
+        out.append(text)
+    if v["ok"]:
+        out.append("yes: the key and the account stay under their track after this spend")
+    elif v["fits"] is None:
+        out.append("no: this spend can never fit under a cap; make it smaller")
+    else:
+        out.append(f"no: wait until {_when(v['fits'])}, when the key and the account are both under their track "
+                   f"again ({PACE_OVERRIDE}=1 lets one spend through, only with Brahim's OK)")
+    return "\n".join(out)
+
+
+def cmd_pace(args) -> int:
+    cfg = load_config()
+    override = os.environ.get(PACE_OVERRIDE) == "1"
+    let_through = f"let through: {PACE_OVERRIDE}=1 (Brahim's OK)"
+    if args.cost < 0:
+        print("--cost is a number of credits, 0 or more", file=sys.stderr)
+        return 2
+    caps = cfg.get("elevenlabs_caps") or {}
+    if not caps.get(args.key):
+        print(f"pace: no cap set for the key {args.key!r}, so its track is unknown: "
+              f"`credits --elevenlabs-cap {args.key}=CREDITS` (the cap set on ElevenLabs)", file=sys.stderr)
+        return 0 if override else 2
+    now = time.time()
+    reading, error = read_credits(cfg, now)
+    if reading is None or reading.get("keys") is None:
+        why = error or ("no ElevenLabs key: `credits --elevenlabs-env FILE`" if reading is None
+                        else "ElevenLabs gave no month by key")
+        print(f"pace: can't read the month ({why}), so no spend", file=sys.stderr)
+        if override:
+            print(let_through)
+            return 0
+        return 1
+    verdict = pace_check(reading, caps, args.key, args.cost, now)
+    print(pace_text(verdict))
+    if not verdict["ok"] and override:
+        print(let_through)
+        return 0
+    return 0 if verdict["ok"] else PACE_OVER
+
+
 # ── prepaid balances ──────────────────────────────────────────────────────────
 # OpenRouter and the OpenAI platform are paid ahead (#77). OpenRouter's
 # /api/v1/credits gives what was bought and used, all time, with any of its API
@@ -2095,6 +2206,10 @@ def main(argv=None) -> int:
     c.add_argument("--openai-env", metavar="FILE",
                    help="an env file holding OPENAI_ADMIN_KEY=…, an OpenAI admin key (saved in config.json; "
                         "an empty value clears it)")
+    pc = sub.add_parser("pace", help="may an ElevenLabs key spend N credits now and stay under its track "
+                                     "(the cap times the share of the month gone)? exit 0 yes, 3 no")
+    pc.add_argument("key", help="the API key's name on ElevenLabs, e.g. edu-videos")
+    pc.add_argument("--cost", type=int, default=0, help="the credits the spend is planned to use (default 0)")
     args = ap.parse_args(argv)
 
     if args.cmd == "statusline":
@@ -2103,6 +2218,8 @@ def main(argv=None) -> int:
         return cmd_probe()
     if args.cmd == "credits":
         return cmd_credits(args)
+    if args.cmd == "pace":
+        return cmd_pace(args)
 
     if args.cmd == "setup":
         return cmd_setup(args)

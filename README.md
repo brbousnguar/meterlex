@@ -338,6 +338,25 @@ reading printed after lists every key. The name is the key's name on the
 ElevenLabs keys page. A key without a cap still shows its credits and its part
 of the month. When a cap changes on ElevenLabs, run it again.
 
+#### The pace gate
+
+Every ElevenLabs spend stays under its track (#105): the cap times the share of
+the month gone, the NOW tick on the Credits tab. A tool that spends credits asks
+first:
+
+```bash
+/usr/bin/python3 collector/meterlex_collector.py pace edu-videos --cost 1200
+```
+
+It reads the month live and checks the key (its cap above) and the account (the
+month's limit, carry-over included). Exit 0: the used credits plus the cost stay
+at or under both tracks. Exit 3: one would pass it; the lines say by how much and
+from when the spend fits, later this month or early in the next. It fails
+closed: 1 when the month can't be read, 2 for a key with no cap. With
+`ELEVENLABS_PACE_OK=1` (only with Brahim's OK) it prints the same lines and lets
+one spend through. The edu-videos voice and music, the site narration, the demo
+videos and the Tachelhit trial run it before they call ElevenLabs.
+
 ### OpenRouter and OpenAI balances
 
 OpenRouter and the OpenAI platform are paid ahead: money goes in, calls take it

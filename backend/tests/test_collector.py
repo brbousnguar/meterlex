@@ -879,3 +879,89 @@ def test_a_project_key_on_the_costs_api_says_an_admin_key_is_needed(monkeypatch)
     assert mc.balances_flush({"machine": "m"}, state, 2_000_000_000.0) == (0, None)
     assert state["balances"]["openai"]["error"] == "OpenAI answered 403 (the costs API needs an admin key)"
     assert "at" not in state["balances"]["openai"]
+
+
+# ── the pace gate (#105) ──────────────────────────────────────────────────────
+PACE_END = 1_796_724_400              # 8 Dec 10:06 UTC: the month runs from 8 Nov 10:06 UTC, 30 days
+PACE_START = 1_794_132_400
+PACE_SPAN = PACE_END - PACE_START
+PACE_READING = {"used": 10_000, "limit": 200_000, "resets_at": PACE_END,
+                "keys": [{"name": "videos", "used": 9_000, "cap": 50_000}, {"name": "site", "used": 900}]}
+PACE_CAPS = {"videos": 50_000, "site": 60_000}
+
+
+def at(share):
+    return PACE_START + share * PACE_SPAN
+
+
+def test_a_spend_may_go_while_the_key_and_the_account_stay_under_their_track():
+    v = mc.pace_check(PACE_READING, PACE_CAPS, "videos", 3_000, at(0.25))     # tracks 12,500 and 50,000
+    assert v["ok"] and [ln["track"] for ln in v["lines"]] == [12_500, 50_000]
+    assert mc.pace_check(PACE_READING, PACE_CAPS, "videos", 3_500, at(0.25))["ok"]       # up to the track itself
+    assert not mc.pace_check(PACE_READING, PACE_CAPS, "videos", 3_501, at(0.25))["ok"]
+
+
+def test_a_key_over_its_track_waits_until_the_track_catches_up():
+    v = mc.pace_check(PACE_READING, PACE_CAPS, "videos", 1_000, at(0.1))      # 10,000 against a track of 5,000
+    key, account = v["lines"]
+    assert not v["ok"] and not key["ok"] and account["ok"]
+    assert key["fits"] == PACE_START + PACE_SPAN // 5 == v["fits"]           # 10,000 of 50,000: a fifth in
+
+
+def test_the_account_can_hold_back_a_key_that_is_under_its_own_track():
+    reading = dict(PACE_READING, used=60_000)                                 # the account's track is 20,000
+    v = mc.pace_check(reading, PACE_CAPS, "site", 100, at(0.1))
+    key, account = v["lines"]
+    assert key["ok"] and not account["ok"] and not v["ok"]
+    assert v["fits"] == account["fits"] == PACE_START + 60_100 * PACE_SPAN // 200_000   # a whole second here
+
+
+def test_a_spend_that_cannot_fit_this_month_fits_early_in_the_next_one():
+    reading = dict(PACE_READING, keys=[{"name": "videos", "used": 49_000}])
+    v = mc.pace_check(reading, PACE_CAPS, "videos", 2_000, at(0.9))
+    assert v["lines"][0]["fits"] == PACE_END + 2_000 * PACE_SPAN // 50_000   # the new month starts at zero
+    assert "after the reset" in mc.pace_text(v)
+
+
+def test_a_spend_larger_than_the_cap_never_fits():
+    v = mc.pace_check(PACE_READING, PACE_CAPS, "videos", 60_000, at(0.5))
+    assert not v["ok"] and v["fits"] is None
+    assert "never fit" in mc.pace_text(v)
+
+
+def test_a_key_with_no_use_yet_counts_from_zero():
+    reading = dict(PACE_READING, keys=[])
+    assert mc.pace_check(reading, PACE_CAPS, "site", 500, at(0.5))["ok"]
+
+
+def pace_cli(monkeypatch, capsys, argv, reading=PACE_READING, error=None, caps=PACE_CAPS, share=0.1):
+    monkeypatch.setattr(mc, "load_config", lambda: {"machine": "m", "elevenlabs_caps": caps})
+    monkeypatch.setattr(mc, "read_credits", lambda cfg, now: (reading, error))
+    monkeypatch.setattr(mc.time, "time", lambda: at(share))
+    code = mc.main(["pace", *argv])
+    out = capsys.readouterr()
+    return code, out.out + out.err
+
+
+def test_pace_says_yes_with_0_and_no_with_3(monkeypatch, capsys):
+    monkeypatch.delenv("ELEVENLABS_PACE_OK", raising=False)
+    code, text = pace_cli(monkeypatch, capsys, ["site", "--cost", "100"])
+    assert code == 0 and text.strip().endswith("stay under their track after this spend")
+    code, text = pace_cli(monkeypatch, capsys, ["videos", "--cost", "1000"])
+    assert code == 3 and "over by 5,000" in text and "wait until" in text
+
+
+def test_pace_fails_closed(monkeypatch, capsys):
+    monkeypatch.delenv("ELEVENLABS_PACE_OK", raising=False)
+    assert pace_cli(monkeypatch, capsys, ["unknown"])[0] == 2                       # no cap, no track
+    code, text = pace_cli(monkeypatch, capsys, ["videos"], reading=None, error="ElevenLabs answered 401")
+    assert code == 1 and "401" in text and "no spend" in text
+    assert pace_cli(monkeypatch, capsys, ["videos"], reading=dict(PACE_READING, keys=None))[0] == 1
+    assert pace_cli(monkeypatch, capsys, ["videos", "--cost", "-5"])[0] == 2
+
+
+def test_his_ok_lets_one_spend_through(monkeypatch, capsys):
+    monkeypatch.setenv("ELEVENLABS_PACE_OK", "1")
+    code, text = pace_cli(monkeypatch, capsys, ["videos", "--cost", "1000"])
+    assert code == 0 and "over by" in text and "let through" in text
+    assert pace_cli(monkeypatch, capsys, ["videos"], reading=None, error="down")[0] == 0

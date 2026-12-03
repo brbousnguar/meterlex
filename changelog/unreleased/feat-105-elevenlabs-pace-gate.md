@@ -1,0 +1,2 @@
+### Added
+- `meterlex_collector.py pace KEY [--cost N]`: may an ElevenLabs key spend N credits now and stay under its track (the cap times the share of the month gone), and so may the account? It reads the month live, exits 0 for yes and 3 for no with the day the spend fits, and fails closed (1 with no reading, 2 for a key with no cap). `ELEVENLABS_PACE_OK=1` lets one spend through with Brahim's OK. The tools that spend ElevenLabs credits run it first. Collector 0.12.0 (#105)
