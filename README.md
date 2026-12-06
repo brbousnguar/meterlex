@@ -296,12 +296,18 @@ and time a calendar month apart). It keeps clear of the Claude quota:
 
 - the plan as ElevenLabs reports it: how it is billed and how often its credits
   refresh (a yearly plan still refreshes them every month), its price with tax
-  and the day it renews (collector 0.11 or later);
+  and the day it renews (collector 0.11 or later). On a yearly plan the header
+  names the year ("paid yearly, $264 · renews …") and a plain line says the
+  credits still come month by month, how many this month holds and the day the
+  next ones arrive, so the monthly refresh never reads as the plan ending; "the
+  reset" is then written as that day ("by 27 Dec");
 - the share of the month's credits used against the share of the month gone,
-  on the same meter as the Claude week, and the pace chip;
+  on the same meter as the Claude week, with a legend under it (used, where the
+  month lands at this rate, the now tick, what the full bar holds), and the pace
+  chip ("N pts under an even month");
 - the month's limit split into the plan's own credits and the credits the month
-  before left unused and carried over, with the share of the plan's own credits
-  used. ElevenLabs doesn't tell the two apart: the plan's credits are a month's
+  before left unused and carried over (on a monthly plan, with the share of the
+  plan's own credits used). ElevenLabs doesn't tell the two apart: the plan's credits are a month's
   limit at its start less what the month before left at its last reading (taken
   within a day of its end), the largest such figure of the last four months on
   the same tier, since a late reading or expired credits only make it smaller;

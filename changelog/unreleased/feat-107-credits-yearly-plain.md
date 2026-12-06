@@ -1,0 +1,3 @@
+### Changed
+- Credits → ElevenLabs on a yearly plan says it plainly: the header reads "paid yearly, $264 · renews Sat 27 Nov 2027", and a line under the figure says the credits still come month by month, what this month holds (121,000 + what earlier months left) and the day the next 121,000 arrive. "Resets 27 Dec" no longer sits next to the plan, where it read as the subscription ending; the tiles and key rows say "by 27 Dec" instead of "by the reset" (#107)
+- The month bar has a legend: used, where the month lands at this rate, the now tick (where an even month would be) and what the full bar holds. The pace chip says "N pts under/above an even month", and the competing "% of the plan's own credits used" is gone on a yearly plan (#107)

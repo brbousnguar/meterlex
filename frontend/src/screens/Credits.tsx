@@ -62,6 +62,18 @@ function money(cents: number, currency: string): string {
     minimumFractionDigits: cents % 100 ? 2 : 0, maximumFractionDigits: 2 }).format(cents / 100);
 }
 
+/** "27 Nov" in the given zone. */
+function dayMonth(iso: string, tz: string): string {
+  return new Date(iso).toLocaleDateString("en-GB", { timeZone: tz, day: "numeric", month: "short" });
+}
+
+/** The day of the month as "27th", for "121,000 on the 27th". */
+function ordinal(iso: string, tz: string): string {
+  const d = Number(new Date(iso).toLocaleDateString("en-GB", { timeZone: tz, day: "numeric" }));
+  const tail = d % 100 >= 11 && d % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][d % 10] ?? "th";
+  return `${d}${tail}`;
+}
+
 function Month({ c }: { c: CreditsData }) {
   const tz = c.tz;
   const when = (iso: string) => new Date(iso).toLocaleString("en-GB", {
@@ -77,10 +89,18 @@ function Month({ c }: { c: CreditsData }) {
   const b = c.billing ?? null;
   const billed = b?.period === "annual" ? "yearly plan" : b?.period === "monthly" ? "monthly plan" : null;
   const refresh = b?.refresh === "monthly" ? "credits refresh monthly" : b?.refresh === "annual" ? "credits refresh yearly" : null;
-  const kicker = billed || refresh ? [plan, billed, refresh].filter(Boolean).join(" · ") : `${plan}, this month`;
   const price = b?.price_cents != null && b.currency ? money(b.price_cents, b.currency) : null;
   const renews = b?.renews_at
     ? `${dayDate(b.renews_at)} ${new Date(b.renews_at).toLocaleDateString("en-GB", { timeZone: tz, year: "numeric" })}` : null;
+  // Paid once a year, credits month by month (#107): the kicker names the year, and "the reset" is only the
+  // monthly refresh, so it is said as a day and never next to the plan, where it read as the subscription ending.
+  const yearly = b?.period === "annual" && b?.refresh === "monthly";
+  const kicker = yearly
+    ? [plan, `paid yearly${price ? `, ${price}` : ""}`, renews && `renews ${renews}`].filter(Boolean).join(" · ")
+    : `${billed || refresh ? [plan, billed, refresh].filter(Boolean).join(" · ") : `${plan}, this month`} · resets ${when(w.reset)} · ${left(w.days_left)} left`;
+  const resetDay = dayMonth(w.reset, tz);
+  const byReset = yearly ? `by ${resetDay}` : "by the reset";
+  const toReset = yearly ? `to ${resetDay}` : "to the reset";
   const split = c.split ?? null;
   const tone = p?.status === "ahead" ? "over" : p?.status === "behind" ? "under" : undefined;
   const early = p?.runs_out_at ? (Date.parse(w.reset) - Date.parse(p.runs_out_at)) / 86_400_000 : null;
@@ -105,17 +125,23 @@ function Month({ c }: { c: CreditsData }) {
   return (
     <>
       <section className="reading">
-        <div className="reading-label">
-          {kicker} · resets {when(w.reset)} · {left(w.days_left)} left
-        </div>
+        <div className="reading-label">{kicker}</div>
         <div className="quota-figure">
           <span className="quota-pct">{c.used_pct == null ? "—" : `${c.used_pct.toFixed(0)}%`}</span>
           <span className="quota-of">
             {used === null ? <>the count reset after the last reading · the next one comes within 15 minutes</>
-              : <>of the month's credits used · {w.elapsed_pct.toFixed(0)}% of the month gone</>}
+              : <>of {yearly ? "this" : "the"} month's credits used · {w.elapsed_pct.toFixed(0)}% of the month gone</>}
           </span>
         </div>
-        {split && (
+        {yearly ? (
+          <div className="reading-split">
+            Paying yearly still brings the credits month by month
+            {split ? <>: <b>{fmtInt(split.plan)}</b> on the {ordinal(w.reset, tz)}</> : null}.
+            This month, {dayMonth(w.start, tz)} → {resetDay}, holds <b>{fmtInt(limit)}</b>
+            {split && split.carried > 0 && <> ({fmtInt(split.plan)} + {fmtInt(split.carried)} left over from earlier months)</>}.
+            The next {split ? <b>{fmtInt(split.plan)}</b> : "credits"} arrive <b>{when(w.reset)}</b>, in {left(w.days_left)}.
+          </div>
+        ) : split && (
           <div className="reading-split">
             {fmtInt(limit)} this month: <b>{fmtInt(split.plan)}</b> from the plan
             {split.carried > 0 && <> + <b>{fmtInt(split.carried)}</b> carried over</>}
@@ -124,11 +150,21 @@ function Month({ c }: { c: CreditsData }) {
         )}
         <Meter used={c.used_pct ?? null} elapsed={w.elapsed_pct} projected={p?.projected_pct ?? null}
                anchored={used !== null} live span="month" alarm={(c.used_pct ?? 0) >= ALARM_PCT} />
+        {used !== null && (
+          <ul className="meter-legend" aria-label="What the bar shows">
+            <li><i className="k-used" />used, {fmtInt(used)}</li>
+            {p?.projected_pct != null && p.projected_pct > (c.used_pct ?? 0) && (
+              <li><i className="k-proj" />where the month lands at this rate, {Math.min(100, p.projected_pct).toFixed(0)}%</li>
+            )}
+            <li><i className="k-now" />now: an even month would have used {w.elapsed_pct.toFixed(0)}%</li>
+            <li>the full bar: this month&apos;s {fmtInt(limit)} credits</li>
+          </ul>
+        )}
         <div className="reading-meta">
           {r.stale && <span className="pace-chip over">stale · read {when(r.at)}</span>}
           {p && (
             <span className={`pace-chip${tone ? ` ${tone}` : ""}`}>
-              {p.status === "on" ? "on pace" : `${Math.abs(p.delta_pts).toFixed(0)} pts ${p.status === "ahead" ? "ahead of" : "behind"} pace`}
+              {p.status === "on" ? "on an even month's pace" : `${Math.abs(p.delta_pts).toFixed(0)} pts ${p.status === "ahead" ? "above" : "under"} an even month`}
             </span>
           )}
           {firstOut && (
@@ -139,12 +175,12 @@ function Month({ c }: { c: CreditsData }) {
           {p?.runs_out_at && early !== null ? (
             <span className="rank-sub">
               {used !== null && used >= limit ? "used up" : `at this rate, used up ${dayDate(p.runs_out_at)}`}
-              {early >= 1 ? `, ${left(early)} before the reset` : ", just before the reset"}
+              {early >= 1 ? `, ${left(early)} before ${yearly ? resetDay : "the reset"}` : `, just before ${yearly ? resetDay : "the reset"}`}
             </span>
-          ) : p?.projected_pct != null && (
-            <span className="rank-sub">at this rate, {p.projected_pct.toFixed(0)}% by the reset</span>
+          ) : p?.projected_pct != null && !yearly && (
+            <span className="rank-sub">at this rate, {p.projected_pct.toFixed(0)}% {byReset}</span>
           )}
-          {(price || renews) && (
+          {(price || renews) && !yearly && (
             <span className="rank-sub">
               {billed ? `${billed[0].toUpperCase()}${billed.slice(1)}` : "Plan"}
               {price && `, ${price}${b?.period === "annual" ? " a year" : b?.period === "monthly" ? " a month" : ""}`}
@@ -166,7 +202,7 @@ function Month({ c }: { c: CreditsData }) {
             <div className="stat-label">Left</div>
             <div className={`stat-value${c.left === 0 ? " over" : ""}`}>{c.left == null ? "—" : fmtInt(c.left)}</div>
             <div className="stat-sub">
-              {c.per_day_to_reset != null ? `${fmtInt(c.per_day_to_reset)} a day lasts to the reset` : `until ${dayDate(w.reset)}`}
+              {c.per_day_to_reset != null ? `${fmtInt(c.per_day_to_reset)} a day lasts ${toReset}` : `until ${dayDate(w.reset)}`}
             </div>
           </div>
           <div className="stat">
@@ -175,7 +211,7 @@ function Month({ c }: { c: CreditsData }) {
             <div className="stat-sub">this month · last 7 days {fmtInt(c.recent_per_day ?? 0)}</div>
           </div>
           <div className="stat">
-            <div className="stat-label">By the reset</div>
+            <div className="stat-label">{byReset[0].toUpperCase()}{byReset.slice(1)}</div>
             <div className={`stat-value${p?.projected_used != null && p.projected_used > limit ? " over" : ""}`}>
               {p?.projected_used != null ? `≈ ${fmtInt(p.projected_used)}` : "—"}
             </div>
@@ -195,7 +231,7 @@ function Month({ c }: { c: CreditsData }) {
             <div className="section-note">each key against its own cap</div>
           </div>
           <div className="rank">
-            {keys.map((k) => <KeyRow key={k.name} k={k} elapsed={w.elapsed_pct} limit={limit} dayDate={dayDate} />)}
+            {keys.map((k) => <KeyRow key={k.name} k={k} elapsed={w.elapsed_pct} limit={limit} dayDate={dayDate} by={byReset} />)}
           </div>
           {!keys.some((k) => k.cap != null) && (
             <p className="rank-sub key-hint">
@@ -228,8 +264,9 @@ function Month({ c }: { c: CreditsData }) {
         leaves that machine. A month runs from one reset to the next; the pace is an even month, and
         the projection carries the month's own rate, from the reset to the last reading, on to the
         next reset. Use by key comes from the same usage stats, by key name. ElevenLabs doesn&apos;t
-        report a key&apos;s cap, so the caps are the ones set on the collector. A yearly plan still
-        refreshes its credits every month, and a month&apos;s limit also holds the credits the month
+        report a key&apos;s cap, so the caps are the ones set on the collector. A yearly plan is paid
+        once a year but still refreshes its credits every month, on the day it started: the reset is
+        that refresh, not the end of the plan. A month&apos;s limit also holds the credits the months
         before left unused. ElevenLabs doesn&apos;t tell the two apart, so the plan&apos;s own credits
         are a month&apos;s limit less what the month before left at its last reading, the largest
         such figure of the last four months; the rest is what was carried over.
@@ -240,7 +277,7 @@ function Month({ c }: { c: CreditsData }) {
 
 /** One key's month: % of its cap, a meter with the month's tick, and where its rate lands (#99). Without a
  *  cap, the figure is its credits and the meter its part of the account's limit. */
-function KeyRow({ k, elapsed, limit, dayDate }: { k: CreditKey; elapsed: number; limit: number; dayDate: (iso: string) => string }) {
+function KeyRow({ k, elapsed, limit, dayDate, by }: { k: CreditKey; elapsed: number; limit: number; dayDate: (iso: string) => string; by: string }) {
   const capped = k.cap != null;
   const fill = capped ? Math.min(100, k.used_pct ?? 0) : Math.min(100, pct(k.used, Math.max(limit, 1)));
   const atCap = capped && k.used >= k.cap!;
@@ -249,8 +286,8 @@ function KeyRow({ k, elapsed, limit, dayDate }: { k: CreditKey; elapsed: number;
   const pace = atCap ? " · at its cap"
     : k.runs_out_at ? ` · at this rate, reaches its cap ${dayDate(k.runs_out_at)}`
     : small(k.share_pct) ? ""
-    : capped && k.projected_pct != null ? ` · at this rate, ${k.projected_pct.toFixed(0)}% of its cap by the reset`
-    : !capped && k.projected_used != null ? ` · ≈ ${fmtInt(k.projected_used)} by the reset`
+    : capped && k.projected_pct != null ? ` · at this rate, ${k.projected_pct.toFixed(0)}% of its cap ${by}`
+    : !capped && k.projected_used != null ? ` · ≈ ${fmtInt(k.projected_used)} ${by}`
     : "";
   return (
     <div className="rank-row key-row">

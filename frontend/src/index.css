@@ -740,6 +740,13 @@ a.linkout::after { content: "↗"; margin-left: auto; color: var(--accent-ink); 
 .ro-pace { display: inline-block; margin-top: 6px; padding: 2px 7px; font-weight: 650; border: 1px solid var(--rule); }
 .ro-pace.over  { background: var(--over-soft);  border-color: transparent; color: var(--over-deep); }
 .ro-pace.under { background: var(--under-soft); border-color: transparent; color: var(--under-deep); }
+/* What the month bar shows (#107): the same marks as the bar, in words. */
+.meter-legend { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 16px; margin: -8px 0 14px; padding: 0; font-size: .78rem; color: var(--ink-2); }
+.meter-legend li { display: flex; align-items: center; gap: 7px; }
+.meter-legend i { display: block; width: 14px; height: 10px; }
+.meter-legend i.k-used { background: var(--meter, var(--h-claude)); }
+.meter-legend i.k-proj { background: repeating-linear-gradient(135deg, var(--meter, var(--h-claude)) 0 2px, transparent 2px 5px); opacity: .55; outline: 1px solid var(--rule); }
+.meter-legend i.k-now { width: 2px; height: 14px; background: var(--ink); }
 .weekline-key { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 10px; font-size: .78rem; color: var(--ink-2); }
 .weekline-key li { display: flex; align-items: center; gap: 7px; }
 .weekline-key i { display: block; width: 18px; height: 0; border-top: 2.5px solid var(--meter, var(--h-claude)); }
