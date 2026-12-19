@@ -4,3 +4,6 @@
 
 ### Fixed
 - On the credits month line, today's readout compares the figure with the even pace where the figure ends, as the pace chip does, not at the end of the day.
+
+### Security
+- Vite moves to 8.4.4, past GHSA-p4f5-76q4-ffq7 (8.3.0–8.3.6: a dev server reachable on the network allowed remote code execution). The app serves a built bundle through nginx, so only `npm run dev` was exposed.
