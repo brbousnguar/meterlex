@@ -391,7 +391,7 @@ def ingest_quota(session: Session, machine: Machine, readings: list) -> dict:
     return counts
 
 
-CREDIT_PROVIDERS = {"elevenlabs"}
+CREDIT_PROVIDERS = {"elevenlabs", "anthropic"}
 _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 MAX_CREDITS_PER_BATCH = 50
 MAX_CREDIT_DAYS = 400
@@ -436,9 +436,10 @@ def ingest_credits(session: Session, machine: Machine, readings: list) -> dict:
             if keys is not None:
                 if not isinstance(keys, list) or len(keys) > MAX_CREDIT_KEYS:
                     raise ValueError("keys")
-                keys = [(str(k["name"]), _count(k["used"]), None if k.get("cap") is None else _count(k["cap"]))
-                        for k in keys]
-                if any(not _KEY_NAME.match(name) for name, _, _ in keys) or len({n for n, _, _ in keys}) < len(keys):
+                # a key may reset on its own day (#109: a Console workspace's limit resets on the 1st, UTC)
+                keys = [(str(k["name"]), _count(k["used"]), None if k.get("cap") is None else _count(k["cap"]),
+                         resets if k.get("resets_at") is None else _epoch(k["resets_at"])) for k in keys]
+                if any(not _KEY_NAME.match(k[0]) for k in keys) or len({k[0] for k in keys}) < len(keys):
                     raise ValueError("key name")
             billing, refresh = raw.get("billing"), raw.get("refresh")   # collectors before 0.11 send none
             if any(v is not None and v not in _PERIODS for v in (billing, refresh)):
@@ -450,6 +451,7 @@ def ingest_credits(session: Session, machine: Machine, readings: list) -> dict:
             currency = raw.get("currency")
             if currency is not None and not _CURRENCY.match(str(currency)):
                 raise ValueError("currency")
+            as_of = None if raw.get("as_of") is None else _utc(raw["as_of"])   # #109: costs land late
         except (KeyError, TypeError, ValueError, OverflowError, OSError):
             counts["rejected"] += 1
             continue
@@ -467,8 +469,8 @@ def ingest_credits(session: Session, machine: Machine, readings: list) -> dict:
                 for k in stored:
                     session.delete(k)
                 session.flush()
-                for name, n, cap in keys:
-                    session.add(CreditKey(provider=provider, name=name, used=n, cap=cap, resets_at=resets, ts=ts,
+                for name, n, cap, key_resets in keys:
+                    session.add(CreditKey(provider=provider, name=name, used=n, cap=cap, resets_at=key_resets, ts=ts,
                                           machine=machine.name))
         seen = session.exec(select(CreditReading).where(
             CreditReading.provider == provider, CreditReading.ts == ts, CreditReading.machine == machine.name,
@@ -479,7 +481,7 @@ def ingest_credits(session: Session, machine: Machine, readings: list) -> dict:
         session.add(CreditReading(provider=provider, used=used, limit=limit, resets_at=resets, ts=ts,
                                   machine=machine.name, plan=str(plan) if plan else None,
                                   billing=billing, refresh=refresh, renews_at=renews, price_cents=price,
-                                  currency=str(currency) if currency else None))
+                                  currency=str(currency) if currency else None, as_of=as_of))
         session.flush()
         counts["inserted"] += 1
     session.commit()
@@ -549,6 +551,11 @@ def ingest_balances(session: Session, machine: Machine, readings: list) -> dict:
     if wanted:
         counts["openai_hours"] = wanted       # the collector sends that day's usage hours next time
     return counts
+
+
+def _epoch(value) -> datetime:
+    """An epoch in seconds as naive UTC."""
+    return datetime.fromtimestamp(float(value), tz=timezone.utc).replace(tzinfo=None)
 
 
 def _utc(value) -> datetime:
