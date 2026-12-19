@@ -282,21 +282,27 @@ renews on the same day each month, and the org's API calls stop when it runs out
 (unless auto-reload is on). The Console's Usage and Cost Analytics API gives the
 org's spend by UTC day and workspace (`GET /v1/organizations/analytics/cost`,
 beta `analytics-usage-cost-2026-08-24`), and only to an **Admin API key**
-(`sk-ant-admin…`, Console → Settings → Admin keys; an individual account sets
-up an organization first). It reports neither the credit, nor the day it renews,
-nor a workspace's spend limit, so those are set on the collector:
+(`sk-ant-admin…`, Console → Settings → Admin keys) or to an API key whose
+**scope is the organization**, not a workspace (API keys → Create key → Scope).
+An individual Console account can't make an Admin key until it becomes a team
+organization; the second kind spares that step. The API reports neither the
+credit, nor the day it renews, nor a workspace's spend limit, so those are set
+on the collector:
 
 ```bash
-python3 collector/meterlex_collector.py credits --anthropic-ask          # paste the Admin key, hidden
+python3 collector/meterlex_collector.py credits --anthropic-ask          # paste the key, hidden
 python3 collector/meterlex_collector.py credits --anthropic-credit 100 --anthropic-renews 14 \
   --anthropic-cap my-workspace=50 --anthropic-cap other=10
 ```
 
-`--anthropic-ask` writes the key to `~/.config/anthropic/admin.env` (mode 600)
-and points `config.json` at it; `--anthropic-env FILE` uses a file that holds
-`ANTHROPIC_ADMIN_KEY=…` instead, and the variable in the collector's
-environment wins. An Admin key can manage the whole org and has no read-only
-kind, so keep it on one machine and give it an expiry. `run` then reads the last
+`--anthropic-ask` first tries the key on the cost API. Only when Anthropic
+answers it does it write the key to `~/.config/anthropic/admin.env` (mode 600)
+and point `config.json` at it; otherwise it prints Anthropic's reason and writes
+nothing. `--anthropic-env FILE` uses a file that holds `ANTHROPIC_ADMIN_KEY=…`
+instead (either kind of key), and the variable in the collector's environment
+wins. Neither kind is read-only: an Admin key can manage the whole org, and a
+key scoped to the organization acts as the person it is linked to and can call
+Claude. So keep it on one machine and give it an expiry. `run` then reads the last
 30 UTC days and today so far, with the workspaces' names, every 15 minutes; the
 key goes only to `api.anthropic.com`, and the hub gets dollar figures (in
 micro-dollars) and workspace names.

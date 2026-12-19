@@ -2008,8 +2008,9 @@ def _balance_text(r: dict) -> str:
 # A Claude plan comes with a monthly Claude API credit in the Console org (#109):
 # granted on the plan's renewal day, gone on the next. The Console's Usage and
 # Cost Analytics API gives the org's spend by UTC day and workspace, before
-# credits, and only to an Admin API key (ANTHROPIC_ADMIN_KEY, or the env file
-# config.json names under "anthropic_env"; `credits --anthropic-ask` saves one).
+# credits, and only to an Admin API key or a key scoped to the organization, not
+# to a workspace (ANTHROPIC_ADMIN_KEY, or the env file config.json names under
+# "anthropic_env"; `credits --anthropic-ask` checks one and saves it, #111).
 # It says nothing of the credit or of a workspace's spend limit, so both are set
 # here: `credits --anthropic-credit USD --anthropic-renews DAY` and
 # `--anthropic-cap WORKSPACE=USD`. `run` reads at most every CREDITS_EVERY_S and
@@ -2024,6 +2025,8 @@ ANTHROPIC_BETA = "analytics-usage-cost-2026-08-24"
 ANTHROPIC_DAYS = 30         # full UTC days read before today: a request spans at most 31
 ANTHROPIC_KEY_FILE = "~/.config/anthropic/admin.env"
 ANTHROPIC_PAGES = 10
+ANTHROPIC_KEYS = ("the cost API wants an Admin API key, or an API key whose scope is the organization, "
+                  "not a workspace")
 
 
 def anthropic_key(cfg: dict) -> Optional[str]:
@@ -2167,7 +2170,7 @@ def read_anthropic(cfg: dict, now: float) -> tuple[Optional[dict], Optional[str]
         if hour > today:
             pages += _cost_pages(key, [("starting_at", _utc_iso(today)), ("ending_at", _utc_iso(hour))] + by)
     except urllib.error.HTTPError as exc:
-        hint = " (the cost API wants an Admin API key, sk-ant-admin…)" if exc.code in (401, 403) else ""
+        hint = f" ({ANTHROPIC_KEYS})" if exc.code in (401, 403) else ""
         return None, f"Anthropic answered {exc.code}{hint}"
     except (urllib.error.URLError, OSError, ValueError) as exc:
         return None, f"Anthropic unreachable ({exc.__class__.__name__})"
@@ -2203,12 +2206,36 @@ def _anthropic_text(r: dict) -> str:
             f"{len(r['keys'])} workspace(s), costs in up to {r.get('as_of') or 'unknown'}")
 
 
+def check_anthropic_key(key: str, now: float) -> Optional[str]:
+    """None when the cost API answers this key, else why not: Anthropic's own words for a refusal."""
+    today = int(now // 86_400) * 86_400
+    try:
+        _anthropic(key, "/v1/organizations/analytics/cost",
+                   [("starting_at", _utc_iso(today - 86_400)), ("ending_at", _utc_iso(today)),
+                    ("time_bucket_width", "1d")], beta=True)
+    except urllib.error.HTTPError as exc:
+        try:
+            message = str(json.loads(exc.read().decode("utf-8"))["error"]["message"])[:200]
+        except (AttributeError, KeyError, TypeError, ValueError, OSError):
+            message = ""
+        return f"Anthropic answered {exc.code}" + (f": {message}" if message else "")
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        return f"Anthropic unreachable ({exc.__class__.__name__}), so the key is unchecked"
+    return None
+
+
 def save_anthropic_key(cfg: dict) -> int:
-    """Take an Admin API key by hidden paste, write it to ANTHROPIC_KEY_FILE (600) and point config.json at it."""
+    """Take a Console key by hidden paste, try it on the cost API, and only when Anthropic answers it
+    write it to ANTHROPIC_KEY_FILE (600) and point config.json at it."""
     import getpass
-    key = getpass.getpass("Anthropic Admin API key (sk-ant-admin…, hidden): ").strip()
-    if not key.startswith("sk-ant-admin"):
-        print("not an Admin API key: it starts with sk-ant-admin (Console → Settings → Admin keys)", file=sys.stderr)
+    key = getpass.getpass("Claude Console key, Admin or scoped to the organization (sk-ant-…, hidden): ").strip()
+    if not key.startswith("sk-ant-"):
+        print("not a Claude Console key: those start with sk-ant-", file=sys.stderr)
+        return 2
+    refused = check_anthropic_key(key, time.time())
+    if refused:
+        print(f"not saved. {refused}", file=sys.stderr)
+        print(f"({ANTHROPIC_KEYS}: Settings → Admin keys, or API keys → Create key → Scope)", file=sys.stderr)
         return 2
     path = Path(os.path.expanduser(ANTHROPIC_KEY_FILE))
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -2217,7 +2244,7 @@ def save_anthropic_key(cfg: dict) -> int:
         f.write(f"ANTHROPIC_ADMIN_KEY={key}\n")
     os.chmod(path, 0o600)
     cfg["anthropic_env"] = str(path)
-    print(f"saved in {path} (600)")
+    print(f"Anthropic answers this key; saved in {path} (600)")
     return 0
 
 
@@ -2483,10 +2510,11 @@ def main(argv=None) -> int:
                    help="an env file holding OPENAI_ADMIN_KEY=…, an OpenAI admin key (saved in config.json; "
                         "an empty value clears it)")
     c.add_argument("--anthropic-env", metavar="FILE",
-                   help="an env file holding ANTHROPIC_ADMIN_KEY=…, a Claude Console Admin API key (saved in "
-                        "config.json; an empty value clears it)")
+                   help="an env file holding ANTHROPIC_ADMIN_KEY=…, a Claude Console Admin API key or a key scoped to "
+                        "the organization (saved in config.json; an empty value clears it)")
     c.add_argument("--anthropic-ask", action="store_true",
-                   help=f"paste a Claude Console Admin API key, hidden, into {ANTHROPIC_KEY_FILE} (600) and use it")
+                   help=f"paste a Claude Console Admin API key or a key scoped to the organization, hidden; once "
+                        f"Anthropic answers it, it goes to {ANTHROPIC_KEY_FILE} (600)")
     c.add_argument("--anthropic-credit", metavar="USD", type=float,
                    help="the monthly Claude API credit, in USD, which the cost API doesn't report (0: none)")
     c.add_argument("--anthropic-renews", metavar="DAY", type=int,
