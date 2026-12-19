@@ -1090,18 +1090,48 @@ def test_credits_saves_the_api_credit_its_renewal_and_the_workspace_limits(tmp_p
     assert mc.main(["credits", "--anthropic-cap", "agents=lots"]) == 2 and cfg()["anthropic_caps"] == {"agents": 160}
 
 
-def test_credits_asks_for_an_admin_key_and_keeps_it_in_a_private_file(tmp_path, monkeypatch):
+def test_credits_asks_for_a_key_tries_it_and_keeps_it_in_a_private_file(tmp_path, monkeypatch, capsys):
     import getpass
+    import io
     monkeypatch.setenv("METERLEX_HOME", str(tmp_path))
     for var in ("ELEVENLABS_API_KEY", "OPENROUTER_API_KEY", "OPENAI_ADMIN_KEY", "ANTHROPIC_ADMIN_KEY"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(mc, "ANTHROPIC_KEY_FILE", str(tmp_path / "anthropic" / "admin.env"))
-    monkeypatch.setattr(getpass, "getpass", lambda prompt="": "sk-ant-api03-a-workspace-key")
-    assert mc.main(["credits", "--anthropic-ask"]) == 2 and not (tmp_path / "anthropic").exists()
-    monkeypatch.setattr(getpass, "getpass", lambda prompt="": " sk-ant-admin01-pasted \n")
-    monkeypatch.setattr(mc, "_anthropic", lambda key, path, params, beta=False: {"data": []})
-    mc.main(["credits", "--anthropic-ask"])
     saved = tmp_path / "anthropic" / "admin.env"
-    assert saved.read_text() == "ANTHROPIC_ADMIN_KEY=sk-ant-admin01-pasted\n"
+    calls = []
+
+    def anthropic(key, path, params, beta=False):
+        calls.append((key, path, beta))
+        if key == "sk-ant-api03-a-workspace-key":
+            body = b'{"type":"error","error":{"type":"authentication_error","message":"The Admin API requires an Admin API key or an organization-scoped API key."}}'
+            raise urllib.error.HTTPError(path, 401, "unauthorized", {}, io.BytesIO(body))
+        if key == "sk-ant-usr-offline":
+            raise urllib.error.URLError("no route")
+        return {"data": []}
+
+    monkeypatch.setattr(mc, "_anthropic", anthropic)
+    paste = lambda key: monkeypatch.setattr(getpass, "getpass", lambda prompt="": key)
+
+    paste("not-a-console-key")       # not a Console key: refused without asking Anthropic
+    assert mc.main(["credits", "--anthropic-ask"]) == 2 and not calls and not saved.exists()
+
+    paste("sk-ant-api03-a-workspace-key")       # a workspace key: Anthropic refuses it, nothing is written
+    assert mc.main(["credits", "--anthropic-ask"]) == 2 and not (tmp_path / "anthropic").exists()
+    err = capsys.readouterr().err
+    assert "Anthropic answered 401: The Admin API requires" in err and "Scope" in err
+    assert calls[-1][1:] == ("/v1/organizations/analytics/cost", True)
+
+    paste("sk-ant-usr-offline")       # Anthropic out of reach: unchecked, so not saved
+    assert mc.main(["credits", "--anthropic-ask"]) == 2 and not saved.exists()
+    assert "unreachable" in capsys.readouterr().err
+
+    paste(" sk-ant-usr01-org-scoped \n")       # a key scoped to the organization, as Anthropic answers it
+    assert mc.main(["credits", "--anthropic-ask"]) == 0
+    assert saved.read_text() == "ANTHROPIC_ADMIN_KEY=sk-ant-usr01-org-scoped\n"
     assert saved.stat().st_mode & 0o777 == 0o600
     assert json.loads((tmp_path / "config.json").read_text())["anthropic_env"] == str(saved)
+
+    paste("sk-ant-admin01-pasted")       # an Admin key replaces it
+    assert mc.main(["credits", "--anthropic-ask"]) == 0
+    assert saved.read_text() == "ANTHROPIC_ADMIN_KEY=sk-ant-admin01-pasted\n"
+    assert "sk-ant-" not in capsys.readouterr().out       # the key is never printed
