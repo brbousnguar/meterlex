@@ -40,11 +40,12 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Iterator, Optional
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 BATCH = 1000               # turns per POST
 SPOOL_MAX = 500_000        # unsent turns kept on disk before the oldest are dropped
 HOME = Path.home()
@@ -1640,7 +1641,7 @@ def _credits_text(r: dict) -> str:
 def cmd_credits(args) -> int:
     cfg = load_config()
     changed = False
-    for cfg_key in ("elevenlabs_env", "openrouter_env", "openai_env"):
+    for cfg_key in ("elevenlabs_env", "openrouter_env", "openai_env", "anthropic_env"):
         value = getattr(args, cfg_key)
         if value is None:
             continue
@@ -1662,6 +1663,39 @@ def cmd_credits(args) -> int:
             caps.pop(name, None)
         cfg["elevenlabs_caps"] = caps
         changed = True
+    if args.anthropic_ask:
+        if save_anthropic_key(cfg):
+            return 2
+        changed = True
+    if args.anthropic_credit is not None:
+        if args.anthropic_credit < 0:
+            print("--anthropic-credit wants the credit in USD, 0 or more", file=sys.stderr)
+            return 2
+        cfg["anthropic_credit"] = args.anthropic_credit
+        changed = True
+    if args.anthropic_renews is not None:
+        if not 1 <= args.anthropic_renews <= 28:
+            print("--anthropic-renews wants the day of the month the credit renews, 1 to 28", file=sys.stderr)
+            return 2
+        cfg["anthropic_renews"] = args.anthropic_renews
+        changed = True
+    for spec in args.anthropic_cap or []:
+        name, sep, value = spec.partition("=")
+        name, value = name.strip(), value.strip()
+        try:
+            usd = float(value) if value else None
+        except ValueError:
+            usd = -1.0
+        if not sep or not name or (usd is not None and (usd <= 0 or usd != usd)):
+            print(f"--anthropic-cap wants WORKSPACE=USD (WORKSPACE= clears it), not {spec!r}", file=sys.stderr)
+            return 2
+        caps = dict(cfg.get("anthropic_caps") or {})
+        if usd is None:
+            caps.pop(name, None)
+        else:
+            caps[name] = usd
+        cfg["anthropic_caps"] = caps
+        changed = True
     if changed:
         _write_json(config_dir() / "config.json", cfg)
     now, failed, read = time.time(), False, 0
@@ -1682,9 +1716,22 @@ def cmd_credits(args) -> int:
         elif reading:
             print(_balance_text(reading))
             read += 1
+    reading, error = read_anthropic(cfg, now)
+    if error:
+        print(f"credits: {error}", file=sys.stderr)
+        failed = True
+    elif reading is not None:
+        print(_anthropic_text(reading))
+        for k in reading["keys"]:
+            print(f"  {k['name']}: ${k['used'] / MICRO:,.2f}"
+                  + (f" of its ${k['cap'] / MICRO:,.2f} limit" if k.get("cap") else "") + " this month")
+        if not reading["limit"]:
+            print("  no credit set: `credits --anthropic-credit USD --anthropic-renews DAY`")
+        read += 1
     if not read and not failed:
-        print("no key: `credits --elevenlabs-env FILE`, `--openrouter-env FILE` or `--openai-env FILE` "
-              "(env files holding ELEVENLABS_API_KEY=…, OPENROUTER_API_KEY=…, OPENAI_ADMIN_KEY=…)", file=sys.stderr)
+        print("no key: `credits --elevenlabs-env FILE`, `--openrouter-env FILE`, `--openai-env FILE` or `--anthropic-ask` "
+              "(env files holding ELEVENLABS_API_KEY=…, OPENROUTER_API_KEY=…, OPENAI_ADMIN_KEY=…, ANTHROPIC_ADMIN_KEY=…)",
+              file=sys.stderr)
         return 2
     if read:
         print("`run` sends them every 15 minutes")
@@ -1957,6 +2004,223 @@ def _balance_text(r: dict) -> str:
     return f"openai ${spent:,.2f} spent this month, {len(days)} day(s) of costs"
 
 
+# ── Claude API credit ─────────────────────────────────────────────────────────
+# A Claude plan comes with a monthly Claude API credit in the Console org (#109):
+# granted on the plan's renewal day, gone on the next. The Console's Usage and
+# Cost Analytics API gives the org's spend by UTC day and workspace, before
+# credits, and only to an Admin API key (ANTHROPIC_ADMIN_KEY, or the env file
+# config.json names under "anthropic_env"; `credits --anthropic-ask` saves one).
+# It says nothing of the credit or of a workspace's spend limit, so both are set
+# here: `credits --anthropic-credit USD --anthropic-renews DAY` and
+# `--anthropic-cap WORKSPACE=USD`. `run` reads at most every CREDITS_EVERY_S and
+# sends a credits reading, provider "anthropic", in micro-dollars: the spend
+# since the renewal against the credit, the spend by day, and each workspace's
+# calendar month against its limit (Console limits reset on the 1st, UTC). The
+# data lands 4 to 24 hours late; `as_of` says up to when it is complete.
+
+ANTHROPIC = "https://api.anthropic.com"
+ANTHROPIC_VERSION = "2026-10-21"
+ANTHROPIC_BETA = "analytics-usage-cost-2026-08-24"
+ANTHROPIC_DAYS = 30         # full UTC days read before today: a request spans at most 31
+ANTHROPIC_KEY_FILE = "~/.config/anthropic/admin.env"
+ANTHROPIC_PAGES = 10
+
+
+def anthropic_key(cfg: dict) -> Optional[str]:
+    return env_key(cfg, "ANTHROPIC_ADMIN_KEY", "anthropic_env")
+
+
+def _anthropic(key: str, path: str, params: list, beta: bool = False) -> dict:
+    headers = {"x-api-key": key, "anthropic-version": ANTHROPIC_VERSION, "Accept": "application/json",
+               "User-Agent": f"meterlex-collector/{VERSION}"}
+    if beta:
+        headers["anthropic-beta"] = ANTHROPIC_BETA
+    req = urllib.request.Request(f"{ANTHROPIC}{path}?{urlencode(params)}", headers=headers)
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def _utc_iso(ts: int) -> str:
+    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _month_day(year: int, month: int, day: int) -> int:
+    """00:00 UTC on that day of the month, as an epoch."""
+    return int(datetime(year, month, day, tzinfo=timezone.utc).timestamp())
+
+
+def credit_cycle(now: float, renews: int) -> tuple[int, int]:
+    """The credit's cycle around now, (start, end) as UTC epochs: from the last `renews`th of a month
+    at 00:00 UTC to the next. `renews` is 1 to 28, so every month has the day."""
+    dt = datetime.fromtimestamp(now, tz=timezone.utc)
+    y, m = dt.year, dt.month
+    if _month_day(y, m, renews) > now:
+        y, m = (y, m - 1) if m > 1 else (y - 1, 12)
+    ny, nm = (y, m + 1) if m < 12 else (y + 1, 1)
+    return _month_day(y, m, renews), _month_day(ny, nm, renews)
+
+
+def cents_to_micro(amount) -> int:
+    """A cost API amount, a decimal string in cents ("41280.000000" is $412.80), as micro-dollars."""
+    return int((Decimal(str(amount)) * 10_000).to_integral_value())
+
+
+def cost_rows(pages: list) -> tuple[dict, Optional[str]]:
+    """{(UTC day, workspace id): micro-dollars} from cost pages grouped by workspace, and where the
+    data is complete (the latest data_refreshed_at). A row without a USD amount is left out."""
+    spent, refreshed = {}, None
+    for page in pages:
+        if page.get("data_refreshed_at"):
+            refreshed = max(refreshed or "", str(page["data_refreshed_at"]))
+        for row in page.get("data") or []:
+            try:
+                cost = row.get("cost") or {}
+                if str(cost.get("currency", "USD")).upper() != "USD":
+                    continue
+                day = str(row["starting_at"])[:10]
+                workspace = str((row.get("group") or {}).get("workspace_id") or "")
+                n = cents_to_micro(cost["amount"])
+            except (KeyError, TypeError, ValueError, ArithmeticError):
+                continue
+            spent[(day, workspace)] = spent.get((day, workspace), 0) + n
+    return spent, refreshed
+
+
+def anthropic_reading(spent: dict, names: dict, refreshed: Optional[str], now: float, cfg: dict) -> dict:
+    """The credit's cycle, the days and the workspaces' month, as one credits reading."""
+    renews = int(cfg.get("anthropic_renews") or 1)
+    start, end = credit_cycle(now, renews)
+    cycle_from = datetime.fromtimestamp(start, tz=timezone.utc).date().isoformat()
+    dt = datetime.fromtimestamp(now, tz=timezone.utc)
+    month_from = dt.date().replace(day=1).isoformat()
+    next_month = _month_day(dt.year + (dt.month == 12), dt.month % 12 + 1, 1)
+    by_day, by_workspace = {}, {}
+    for (day, workspace), n in spent.items():
+        by_day[day] = by_day.get(day, 0) + n
+        if day >= month_from:
+            by_workspace[workspace] = by_workspace.get(workspace, 0) + n
+    caps = {str(k): v for k, v in (cfg.get("anthropic_caps") or {}).items()}
+    keys, seen = [], set()
+    for wid in sorted(set(by_workspace) | set(names)):
+        name = (names.get(wid) or wid or "no workspace")[:64]
+        if name in seen:                         # two workspaces of one name: the id keeps them apart
+            name = wid[:64]
+        used, cap = by_workspace.get(wid, 0), caps.get(name)
+        if not used and not cap:
+            continue
+        seen.add(name)
+        k = {"name": name, "used": used, "resets_at": next_month}
+        if cap:
+            k["cap"] = round(float(cap) * MICRO)
+        keys.append(k)
+    keys.sort(key=lambda k: (-k["used"], k["name"]))
+    reading = {"provider": "anthropic", "used": sum(n for d, n in by_day.items() if d >= cycle_from),
+               "limit": round(float(cfg.get("anthropic_credit") or 0) * MICRO), "resets_at": end,
+               "ts": datetime.fromtimestamp(now, tz=timezone.utc).isoformat(),
+               "days": [{"day": d, "used": n} for d, n in sorted(by_day.items())], "keys": keys}
+    if refreshed:
+        reading["as_of"] = refreshed
+    return reading
+
+
+def _cost_pages(key: str, params: list) -> list:
+    pages, page = [], None
+    for _ in range(ANTHROPIC_PAGES):
+        body = _anthropic(key, "/v1/organizations/analytics/cost", params + ([("page", page)] if page else []), beta=True)
+        pages.append(body)
+        page = body.get("next_page") if body.get("has_more") else None
+        if not page:
+            break
+    return pages
+
+
+def workspace_names(key: str) -> dict:
+    """{workspace id: name}, the default workspace included; {} when it can't be read (ids then stand in)."""
+    names, after = {}, None
+    try:
+        for _ in range(5):
+            body = _anthropic(key, "/v1/organizations/workspaces",
+                              [("include_default", "true"), ("limit", "100")] + ([("after_id", after)] if after else []))
+            for w in body.get("data") or []:
+                if w.get("id"):
+                    names[str(w["id"])] = str(w.get("name") or w["id"])
+            after = body.get("last_id") if body.get("has_more") else None
+            if not after:
+                break
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        print(f"credits: Anthropic workspace names unread ({exc.__class__.__name__})", file=sys.stderr)
+    return names
+
+
+def read_anthropic(cfg: dict, now: float) -> tuple[Optional[dict], Optional[str]]:
+    """(reading, error); (None, None) when no key is set. The last ANTHROPIC_DAYS full UTC days by day,
+    then today so far in one row a workspace (a 1d bucket would stop at today's midnight)."""
+    key = anthropic_key(cfg)
+    if not key:
+        return None, None
+    today = int(now // 86_400) * 86_400
+    hour = int(now // 3_600) * 3_600
+    by = [("group_by[]", "workspace_id"), ("limit", "1000")]
+    try:
+        pages = _cost_pages(key, [("starting_at", _utc_iso(today - ANTHROPIC_DAYS * 86_400)),
+                                  ("ending_at", _utc_iso(today)), ("time_bucket_width", "1d")] + by)
+        if hour > today:
+            pages += _cost_pages(key, [("starting_at", _utc_iso(today)), ("ending_at", _utc_iso(hour))] + by)
+    except urllib.error.HTTPError as exc:
+        hint = " (the cost API wants an Admin API key, sk-ant-admin…)" if exc.code in (401, 403) else ""
+        return None, f"Anthropic answered {exc.code}{hint}"
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        return None, f"Anthropic unreachable ({exc.__class__.__name__})"
+    spent, refreshed = cost_rows(pages)
+    return anthropic_reading(spent, workspace_names(key), refreshed, now, cfg), None
+
+
+def anthropic_flush(cfg: dict, state: dict, now: float) -> tuple[int, Optional[str]]:
+    """Read and send the Claude API credit when due. (sent, hub error); an Anthropic error is kept
+    in state['anthropic']['error'] and tried again next run."""
+    st = state.setdefault("anthropic", {})
+    if not anthropic_key(cfg) or now - st.get("at", 0) < CREDITS_EVERY_S:
+        return 0, None
+    reading, st["error"] = read_anthropic(cfg, now)
+    if st["error"]:
+        print(f"credits: {st['error']}", file=sys.stderr)
+        return 0, None
+    body = {"collector": VERSION, "machine": cfg["machine"], "turns": [], "credits": [reading]}
+    try:
+        _hub(cfg, "/api/ingest", body)
+    except urllib.error.HTTPError as exc:
+        return 0, f"hub answered {exc.code} to the Claude API credit"
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        return 0, f"hub unreachable for the Claude API credit: {exc}"
+    st.update({"at": int(now), "last": _anthropic_text(reading), "read": reading["ts"]})
+    return 1, None
+
+
+def _anthropic_text(r: dict) -> str:
+    left = f", ${(r['limit'] - r['used']) / MICRO:,.2f} left of ${r['limit'] / MICRO:,.2f}" if r["limit"] else ""
+    renews = datetime.fromtimestamp(r["resets_at"], tz=timezone.utc).strftime("%Y-%m-%d")
+    return (f"anthropic ${r['used'] / MICRO:,.2f} spent since the renewal{left}, renews {renews}, "
+            f"{len(r['keys'])} workspace(s), costs in up to {r.get('as_of') or 'unknown'}")
+
+
+def save_anthropic_key(cfg: dict) -> int:
+    """Take an Admin API key by hidden paste, write it to ANTHROPIC_KEY_FILE (600) and point config.json at it."""
+    import getpass
+    key = getpass.getpass("Anthropic Admin API key (sk-ant-admin…, hidden): ").strip()
+    if not key.startswith("sk-ant-admin"):
+        print("not an Admin API key: it starts with sk-ant-admin (Console → Settings → Admin keys)", file=sys.stderr)
+        return 2
+    path = Path(os.path.expanduser(ANTHROPIC_KEY_FILE))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(f"ANTHROPIC_ADMIN_KEY={key}\n")
+    os.chmod(path, 0o600)
+    cfg["anthropic_env"] = str(path)
+    print(f"saved in {path} (600)")
+    return 0
+
+
 # ── commands ──────────────────────────────────────────────────────────────────
 
 def collect(cfg: dict, state: dict, full: bool, reattribute: bool = False) -> tuple[list, dict]:
@@ -2009,11 +2273,13 @@ def cmd_run(cfg: dict, dry_run: bool = False, full: bool = False, reattribute: b
     quota_sent, quota_error = quota_flush(cfg, state)
     credits_sent, credits_error = credits_flush(cfg, state, now)
     balances_sent, balances_error = balances_flush(cfg, state, now)
-    error = error or quota_error or credits_error or balances_error
+    api_sent, api_error = anthropic_flush(cfg, state, now)
+    error = error or quota_error or credits_error or balances_error or api_error
     state["last_sent"], state["last_error"] = sent, error
     _write_json(state_path, state)
     print(f"sent {sent}" + (f", {quota_sent} quota reading(s)" if quota_sent else "")
           + (", the credits" if credits_sent else "")
+          + (", the Claude API credit" if api_sent else "")
           + (f", {balances_sent} balance(s)" if balances_sent else "")
           + (f"; kept the rest for the next run ({error})" if error else ""))
     return 1 if error else 0
@@ -2086,6 +2352,16 @@ def cmd_status(cfg: dict) -> int:
                                     + (f", last {st['last']} read {st['read']}" if st.get("last") else ", not read yet")
                                     + (f", error {st['error']}" if st.get("error") else "")
                                     if where else f"off (`credits --{cfg_key.replace('_', '-')} FILE`)"))
+    st = state.get("anthropic") or {}
+    where = "ANTHROPIC_ADMIN_KEY" if os.environ.get("ANTHROPIC_ADMIN_KEY", "").strip() else cfg.get("anthropic_env")
+    caps = cfg.get("anthropic_caps") or {}
+    print("  anthropic " + (f"key from {where}" + ("" if anthropic_key(cfg) else ", key not found")
+                           + (f", credit ${cfg['anthropic_credit']:,.2f} renewing on the {cfg.get('anthropic_renews', 1)}"
+                              if cfg.get("anthropic_credit") else ", no credit set")
+                           + (f", limits {', '.join(f'{n} ${c:,.0f}' for n, c in sorted(caps.items()))}" if caps else "")
+                           + (f", last {st['last']} read {st['read']}" if st.get("last") else ", not read yet")
+                           + (f", error {st['error']}" if st.get("error") else "")
+                           if where else "off (`credits --anthropic-ask`)"))
     print(f"  last run {state.get('last_run', 'never')}, sent {state.get('last_sent', 0)}, "
           f"error {state.get('last_error') or 'none'}")
     return 0
@@ -2194,8 +2470,8 @@ def main(argv=None) -> int:
     i.add_argument("--every", type=int, default=300)
     sub.add_parser("statusline", help="Claude Code's status line: record the Claude Max quota, print one line")
     sub.add_parser("probe", help="read the Claude Max quota now with one tiny headless Claude call; `run` sends it")
-    c = sub.add_parser("credits", help="read the ElevenLabs credits and the OpenRouter and OpenAI balances now; "
-                                       "`run` sends them every 15 minutes")
+    c = sub.add_parser("credits", help="read the ElevenLabs credits, the OpenRouter and OpenAI balances and the "
+                                       "Claude API credit now; `run` sends them every 15 minutes")
     c.add_argument("--elevenlabs-env", metavar="FILE",
                    help="an env file holding ELEVENLABS_API_KEY=… (saved in config.json; an empty value clears it)")
     c.add_argument("--elevenlabs-cap", metavar="NAME=CREDITS", action="append",
@@ -2206,6 +2482,18 @@ def main(argv=None) -> int:
     c.add_argument("--openai-env", metavar="FILE",
                    help="an env file holding OPENAI_ADMIN_KEY=…, an OpenAI admin key (saved in config.json; "
                         "an empty value clears it)")
+    c.add_argument("--anthropic-env", metavar="FILE",
+                   help="an env file holding ANTHROPIC_ADMIN_KEY=…, a Claude Console Admin API key (saved in "
+                        "config.json; an empty value clears it)")
+    c.add_argument("--anthropic-ask", action="store_true",
+                   help=f"paste a Claude Console Admin API key, hidden, into {ANTHROPIC_KEY_FILE} (600) and use it")
+    c.add_argument("--anthropic-credit", metavar="USD", type=float,
+                   help="the monthly Claude API credit, in USD, which the cost API doesn't report (0: none)")
+    c.add_argument("--anthropic-renews", metavar="DAY", type=int,
+                   help="the day of the month the Claude API credit renews, at 00:00 UTC (1 to 28)")
+    c.add_argument("--anthropic-cap", metavar="WORKSPACE=USD", action="append",
+                   help="a Console workspace's monthly spend limit, as set in the Console, which its API doesn't "
+                        "report (repeatable; saved in config.json; WORKSPACE= clears it)")
     pc = sub.add_parser("pace", help="may an ElevenLabs key spend N credits now and stay under its track "
                                      "(the cap times the share of the month gone)? exit 0 yes, 3 no")
     pc.add_argument("key", help="the API key's name on ElevenLabs, e.g. edu-videos")

@@ -319,7 +319,8 @@ export type Credits = {
   tz: string;
   provider: string;
   label: string;
-  reading: { at: string; machine: string; stale: boolean } | null;
+  /** as_of: where figures that land late are complete (#109: the Claude cost API, 4 to 24 hours behind) */
+  reading: { at: string; machine: string; stale: boolean; as_of?: string | null } | null;
   plan?: string | null;
   plan_label?: string | null;
   window?: { start: string; reset: string; elapsed_pct: number; days_left: number; reset_passed: boolean };
@@ -331,6 +332,8 @@ export type Credits = {
   pace?: {
     status: "ahead" | "on" | "behind";
     delta_pts: number;
+    /** the share of the window gone where the figures end, which the pace compares with (#109) */
+    at_pct?: number;
     per_day: number | null;
     projected_used: number | null;
     projected_pct: number | null;
@@ -342,6 +345,8 @@ export type Credits = {
   days?: { day: string; used: number; current: boolean; future: boolean }[];
   /** the month by API key, most used first (#99); empty before the collector sends them */
   keys?: CreditKey[];
+  /** the keys' own month when it isn't the credits' (#109: Console workspace limits reset on the 1st, UTC) */
+  keys_window?: { start: string; reset: string; elapsed_pct: number };
   /** how the plan is billed, as the provider says (#103): a yearly plan can still refresh its credits every month */
   billing?: {
     period: "annual" | "monthly" | null;

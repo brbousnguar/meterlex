@@ -13,11 +13,28 @@ const L = 34, T = 14, B = 26;
  * pointing at it reads any day beside the pointer (a panel above the plot on a phone), and the
  * readout leaves with it. ← → move a day, Shift ← → a week, Home End, Esc clears.
  */
-export default function MonthLine({ c }: { c: Credits }) {
+/** What the line counts, in words and figures: ElevenLabs' credits by default, dollars for the Claude API credit (#109). */
+export type MonthWords = {
+  fmt: (n: number) => string;
+  soFar: string;
+  limit: string;
+  thatDay: string;
+  source: string;
+  /** the readout's line for today: where the figures end */
+  read: string;
+};
+
+const CREDITS: MonthWords = {
+  fmt: fmtInt, soFar: "credits so far", limit: "the month's limit", thatDay: "credits that day",
+  source: "% used, from ElevenLabs' daily counts", read: "last read",
+};
+
+export default function MonthLine({ c, words = CREDITS }: { c: Credits; words?: MonthWords }) {
   const w = c.window!;
   const start = Date.parse(w.start), reset = Date.parse(w.reset);
   const nowMs = Math.min(reset, Date.parse(c.now));
-  const readMs = Math.min(nowMs, Date.parse(c.reading!.at));
+  // figures that land late end where they are complete, not at the reading (#109)
+  const readMs = Math.max(start, Math.min(nowMs, Date.parse(c.reading!.as_of ?? c.reading!.at)));
   const limit = c.limit || 1;
   const usedPct = c.used_pct ?? null;               // null once the reset passed the reading
   const days = (c.days ?? []).map((d) => {
@@ -66,7 +83,8 @@ export default function MonthLine({ c }: { c: Credits }) {
 
   // ── the picked day ─────────────────────────────────────────────────────────
   const d = days[sel];
-  const pace = d ? (100 * (d.to - start)) / (reset - start) : 0;
+  // today is compared where its figure ends, as the header's pace chip does, not at the day's end
+  const pace = d ? (100 * ((d.current ? readMs : d.to) - start)) / (reset - start) : 0;
   const future = !d || d.future;
   const val: number | null = !d ? null : d.current ? usedPct : future ? projAt(d.to) : pctOf(cum[sel]);
   const delta = val !== null ? val - pace : null;
@@ -132,7 +150,7 @@ export default function MonthLine({ c }: { c: Credits }) {
         <div className="ro-value">{val === null ? "—" : `${future ? "≈ " : ""}${val.toFixed(0)}%`}</div>
         <div className="ro-line">
           {future ? (val !== null ? <>at this month's rate</> : <>no projection yet</>)
-            : d.current ? <>last read {new Date(readMs).toLocaleTimeString("en-GB", { timeZone: c.tz, hour: "2-digit", minute: "2-digit" })}</>
+            : d.current ? <>{words.read} {new Date(readMs).toLocaleTimeString("en-GB", { timeZone: c.tz, hour: "2-digit", minute: "2-digit" })}</>
             : <>by the end of the day</>}
           {" · "}even pace <b>{pace.toFixed(0)}%</b>
         </div>
@@ -144,13 +162,13 @@ export default function MonthLine({ c }: { c: Credits }) {
         <ul className="ro-list">
           {future ? (
             <>
-              <li className="ro-sub"><span className="ro-name">credits so far</span><span className="ro-val">{c.used == null ? "—" : fmtInt(c.used)}</span></li>
-              <li className="ro-sub"><span className="ro-name">the month's limit</span><span className="ro-val">{fmtInt(limit)}</span></li>
+              <li className="ro-sub"><span className="ro-name">{words.soFar}</span><span className="ro-val">{c.used == null ? "—" : words.fmt(c.used)}</span></li>
+              <li className="ro-sub"><span className="ro-name">{words.limit}</span><span className="ro-val">{words.fmt(limit)}</span></li>
             </>
           ) : (
             <>
-              <li className="ro-sub"><span className="ro-name">credits that day</span><span className="ro-val">{fmtInt(d.used)}</span></li>
-              <li className="ro-sub"><span className="ro-name">credits so far</span><span className="ro-val">{fmtInt(d.current && c.used != null ? c.used : cum[sel])}</span></li>
+              <li className="ro-sub"><span className="ro-name">{words.thatDay}</span><span className="ro-val">{words.fmt(d.used)}</span></li>
+              <li className="ro-sub"><span className="ro-name">{words.soFar}</span><span className="ro-val">{words.fmt(d.current && c.used != null ? c.used : cum[sel])}</span></li>
             </>
           )}
         </ul>
@@ -191,7 +209,7 @@ export default function MonthLine({ c }: { c: Credits }) {
         </svg>
       </div>
       <ul className="weekline-key" aria-hidden="true">
-        <li><i className="k-used" />% used, from ElevenLabs' daily counts</li>
+        <li><i className="k-used" />{words.source}</li>
         <li><i className="k-pace" />an even month</li>
         {projEndPct !== null && <li><i className="k-proj" />at this rate{runsOut ? `, 100% on ${hhmm(runsOut)}` : ""}</li>}
       </ul>

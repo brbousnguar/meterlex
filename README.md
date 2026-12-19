@@ -64,6 +64,10 @@ this month or this year** — periods counted in your own time zone, never UTC:
   from tokens), the week's budget in tokens, what is left per day to land at 100%,
   tokens per day of the window, a weekday × hour map of when you use it, past
   weeks, and the week's models, folders and machines. See [The Claude Max quota](#the-claude-max-quota).
+  Its switch (Week · 5 hours · API credit) also shows the **Claude API credit**
+  a Claude plan brings to the Console org: what the org spent of it since it
+  renewed, against an even month, where this rate lands by the renewal, and each
+  Console workspace against its spend limit. See [The Claude API credit](#the-claude-api-credit).
 - **Credits** — the same for ElevenLabs credits a month, on a tab of its own,
   and the OpenRouter and OpenAI balances paid ahead, one provider at a time.
   See [ElevenLabs credits](#elevenlabs-credits) and [OpenRouter and OpenAI balances](#openrouter-and-openai-balances).
@@ -271,6 +275,46 @@ them with the turns. One machine is enough: the quota belongs to the account.
   quota, cache reads count for little), and claude.ai or desktop use is in the
   percentage but not in the tokens. The percentage is the figure to trust.
 
+### The Claude API credit
+
+A Claude plan can come with a monthly Claude API credit in the Console org: it
+renews on the same day each month, and the org's API calls stop when it runs out
+(unless auto-reload is on). The Console's Usage and Cost Analytics API gives the
+org's spend by UTC day and workspace (`GET /v1/organizations/analytics/cost`,
+beta `analytics-usage-cost-2026-08-24`), and only to an **Admin API key**
+(`sk-ant-admin…`, Console → Settings → Admin keys; an individual account sets
+up an organization first). It reports neither the credit, nor the day it renews,
+nor a workspace's spend limit, so those are set on the collector:
+
+```bash
+python3 collector/meterlex_collector.py credits --anthropic-ask          # paste the Admin key, hidden
+python3 collector/meterlex_collector.py credits --anthropic-credit 100 --anthropic-renews 14 \
+  --anthropic-cap my-workspace=50 --anthropic-cap other=10
+```
+
+`--anthropic-ask` writes the key to `~/.config/anthropic/admin.env` (mode 600)
+and points `config.json` at it; `--anthropic-env FILE` uses a file that holds
+`ANTHROPIC_ADMIN_KEY=…` instead, and the variable in the collector's
+environment wins. An Admin key can manage the whole org and has no read-only
+kind, so keep it on one machine and give it an expiry. `run` then reads the last
+30 UTC days and today so far, with the workspaces' names, every 15 minutes; the
+key goes only to `api.anthropic.com`, and the hub gets dollar figures (in
+micro-dollars) and workspace names.
+
+The view (Quota → **API credit**) shows:
+
+- the share of the credit spent since the renewal, against an even month, and
+  where this rate lands by the next renewal, or the day it runs out;
+- where the costs end: they land 4 to 24 hours after the calls, so the figures,
+  the pace and the rate are measured where the Console says they are complete;
+- what is spent, what is left and what a day may cost to last to the renewal;
+- each workspace this calendar month against its spend limit (Console limits
+  reset on the 1st, UTC, whatever day the credit renews), and which one reaches
+  its limit first at this rate;
+- the credit's month against its pace, and the spend by UTC day.
+
+The amounts are the costs after discounts, before the credit takes them.
+
 ### ElevenLabs credits
 
 ElevenLabs bills text to speech in credits a month: a limit, a count, and the
@@ -414,7 +458,7 @@ backend/
   main.py           FastAPI application and REST API
   ingest.py         Stores collectors' batches: one row per reply, tool attribution, pricing
   machines.py       Machine keys (stored hashed)
-  credits.py        ElevenLabs credits: the month, pace and projection from the collector's readings
+  credits.py        ElevenLabs credits and the Claude API credit: the month, pace and projection from the collector's readings
   prepaid.py        OpenRouter and OpenAI balances: what is left, the spend by day, how long it lasts
   manage.py         Admin commands: machine keys, legacy dedupe, quota plan
   pricing.py        Price resolution: mirrored rate card → Meterlex's fallbacks → free,

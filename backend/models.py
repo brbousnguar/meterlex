@@ -160,6 +160,8 @@ class CreditReading(SQLModel, table=True):
     renews_at: Optional[datetime] = None  # the next invoice, naive UTC
     price_cents: Optional[int] = None   # what that invoice charges, tax included
     currency: Optional[str] = None      # usd
+    # where the provider's figures are complete (#109): the Claude cost API lands 4 to 24 hours late
+    as_of: Optional[datetime] = None    # naive UTC
 
 
 class CreditDay(SQLModel, table=True):

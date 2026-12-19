@@ -210,3 +210,83 @@ def test_a_split_needs_the_same_tier_and_a_last_reading_near_the_end(session):
     assert credits.view(session, datetime(2026, 12, 8, 11), PARIS)["split"] is None    # read a week early
     _month(m, session, dec_reset, 200_000, [(datetime(2026, 12, 8, 10, 30), 10)], plan="pro")
     assert credits.view(session, datetime(2026, 12, 8, 11), PARIS)["split"] is None
+
+
+# the Claude API credit (#109): spend since the renewal against the credit, costs that land late,
+# and the Console's workspaces against their limits over the calendar month
+API_RENEWS = datetime(2027, 1, 14)
+API_NOW = datetime(2026, 12, 19, 15, 30)
+API_ASOF = datetime(2026, 12, 19, 9, 0)
+
+
+def _api(ts=API_NOW, used=40_000_000, as_of=API_ASOF, keys=None, limit=200_000_000):
+    r = {"provider": "anthropic", "used": used, "limit": limit, "resets_at": _epoch(API_RENEWS),
+         "ts": ts.isoformat() + "Z", "days": [{"day": "2026-12-14", "used": 9_000_000},
+                                               {"day": "2026-12-18", "used": 11_000_000}],
+         "keys": keys if keys is not None else [
+             {"name": "agents", "used": 60_000_000, "cap": 160_000_000, "resets_at": _epoch(datetime(2027, 1, 1))},
+             {"name": "apps", "used": 3_000_000, "cap": 30_000_000, "resets_at": _epoch(datetime(2027, 1, 1))},
+             {"name": "Default", "used": 1_000_000, "resets_at": _epoch(datetime(2027, 1, 1))}]}
+    if as_of:
+        r["as_of"] = as_of.isoformat() + "Z"
+    return r
+
+
+def test_the_api_credit_runs_from_the_renewal_and_is_paced_where_its_costs_are_complete(session):
+    m = _machine(session)
+    assert ingest.ingest_credits(session, m, [_api()])["inserted"] == 1
+    v = credits.view(session, API_NOW, PARIS, "anthropic")
+    assert v["label"] == "Claude API" and v["reading"]["as_of"] == "2026-12-19T09:00:00Z"
+    assert v["window"]["start"] == "2026-12-14T00:00:00Z" and v["window"]["reset"] == "2027-01-14T00:00:00Z"
+    assert v["used"] == 40_000_000 and v["left"] == 160_000_000 and v["used_pct"] == 20.0
+    # 5 days 9 hours of a 31-day cycle are covered by the costs: 17.3 %; now is at 18.2 %
+    assert v["pace"]["at_pct"] == 17.3 and v["window"]["elapsed_pct"] == 18.2
+    assert v["pace"]["delta_pts"] == 2.7 and v["pace"]["status"] == "ahead"
+    assert v["pace"]["per_day"] == round(40_000_000 / (5.375 * 86_400) * 86_400)
+    assert v["pace"]["runs_out_at"] is not None and v["pace"]["projected_pct"] > 100
+    assert [d["day"] for d in v["days"]][:1] == ["2026-12-14"] and len(v["days"]) == 31
+    assert v["split"] is None
+
+
+def test_the_api_workspaces_are_laid_against_their_limits_over_the_calendar_month(session):
+    m = _machine(session)
+    ingest.ingest_credits(session, m, [_api()])
+    v = credits.view(session, API_NOW, PARIS, "anthropic")
+    assert v["keys_window"] == {"start": "2026-12-01T00:00:00Z", "reset": "2027-01-01T00:00:00Z", "elapsed_pct": 59.3}
+    by = {k["name"]: k for k in v["keys"]}
+    assert [k["name"] for k in v["keys"]] == ["agents", "apps", "Default"]
+    assert by["agents"]["used_pct"] == 37.5 and by["agents"]["status"] == "behind"
+    assert by["agents"]["share_pct"] == round(100 * 60 / 64, 1)       # of the workspaces' month, not the credit's
+    assert by["Default"]["cap"] is None and by["Default"]["used_pct"] is None
+    # the next month, before a reading carries it: no workspace figures
+    assert credits.view(session, datetime(2027, 1, 1, 0, 30), PARIS, "anthropic")["keys"] == []
+
+
+def test_the_api_credit_without_a_credit_set_has_spend_but_no_share(session):
+    m = _machine(session)
+    ingest.ingest_credits(session, m, [_api(limit=0, keys=[])])
+    v = credits.view(session, API_NOW, PARIS, "anthropic")
+    assert v["used"] == 40_000_000 and v["left"] is None and v["used_pct"] is None and v["pace"] is None
+
+
+def test_a_reading_without_as_of_is_paced_at_the_reading_and_a_bad_as_of_is_refused(session):
+    m = _machine(session)
+    assert ingest.ingest_credits(session, m, [_api(as_of=None)])["inserted"] == 1
+    v = credits.view(session, API_NOW, PARIS, "anthropic")
+    assert v["reading"]["as_of"] is None and v["pace"]["at_pct"] == v["window"]["elapsed_pct"]
+    bad = _api(ts=API_NOW + timedelta(minutes=15))
+    bad["as_of"] = "yesterday"
+    assert ingest.ingest_credits(session, m, [bad])["rejected"] == 1
+
+
+def test_the_api_takes_the_claude_api_credit(client, engine):
+    with Session(engine) as session:
+        key = machines.create(session, "mini")
+    now = datetime.utcnow().replace(microsecond=0)
+    reading = _api(ts=now, as_of=now - timedelta(hours=6), keys=[])
+    reading["resets_at"] = _epoch(now + timedelta(days=10))
+    r = client.post("/api/ingest", json={"turns": [], "credits": [reading]}, headers={"Authorization": f"Bearer {key}"})
+    assert r.status_code == 200 and r.json()["credits"]["inserted"] == 1
+    v = client.get("/api/credits?provider=anthropic").json()
+    assert v["label"] == "Claude API" and v["used"] == 40_000_000 and v["limit"] == 200_000_000
+    assert client.get("/api/credits").json()["reading"] is None           # ElevenLabs keeps its own

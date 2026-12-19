@@ -10,6 +10,7 @@ import Models from "./screens/Models";
 import More from "./screens/More";
 import Quota, { type QuotaMode, type QuotaWeek } from "./screens/Quota";
 import Credits, { type CreditsMonth, type CreditsProvider } from "./screens/Credits";
+import ApiCredit from "./screens/ApiCredit";
 
 export type Tab = "now" | "quota" | "credits" | "machines" | "harnesses" | "models" | "more";
 
@@ -27,7 +28,10 @@ const TABS: { id: Tab; label: string; title: string; icon: JSX.Element }[] = [
 const CREDIT_PROVIDERS: { id: CreditsProvider; short: string }[] = [
   { id: "elevenlabs", short: "ElevenLabs" }, { id: "openrouter", short: "OpenRouter" }, { id: "openai", short: "OpenAI" }];
 /** The Quota header's switch: the week, or the 5-hour window. */
-const QUOTA_MODES: { id: QuotaMode; short: string }[] = [{ id: "week", short: "Week" }, { id: "five", short: "5 hours" }];
+/** The Quota tab's switch: Claude's two windows, then the Claude API credit beside them (#109). */
+type QuotaPick = QuotaMode | "api";
+const QUOTA_MODES: { id: QuotaPick; short: string }[] = [
+  { id: "week", short: "Week" }, { id: "five", short: "5 hours" }, { id: "api", short: "API credit" }];
 
 /* The header mark is the app icon (public/icon.svg), drawn from the theme tokens:
    the clay tile of the Atlas mark, a dial cut from paper in six facets, four of
@@ -64,7 +68,9 @@ export default function App() {
   const [ref, setRef] = useState<string | null>(null);      // null = the current period
   const [back, setBack] = useState(0);                      // the Quota week in view, weeks before this one
   const [week, setWeek] = useState<QuotaWeek | null>(null); // the window the Quota screen last read
-  const [mode, setMode] = useState<QuotaMode>(() => recall("mx.quota") === "five" ? "five" : "week");
+  const [mode, setMode] = useState<QuotaPick>(() =>
+    QUOTA_MODES.find((m) => m.id === recall("mx.quota"))?.id ?? "week");
+  const [cycle, setCycle] = useState<CreditsMonth | null>(null); // the Claude API credit's month last read
   const [month, setMonth] = useState<CreditsMonth | null>(null); // the ElevenLabs month last read
   const [provider, setProvider] = useState<CreditsProvider>(() =>
     CREDIT_PROVIDERS.find((p) => p.id === recall("mx.credits"))?.id ?? "elevenlabs");
@@ -97,7 +103,7 @@ export default function App() {
 
   const stepWeek = (delta: number) => setBack((b) => Math.max(0, Math.min(QUOTA_WEEKS_BACK, b + delta)));
   // the 5-hour window is live only: picking it brings the week back to this one
-  const pickMode = (m: QuotaMode) => { setMode(m); remember("mx.quota", m); if (m === "five") setBack(0); };
+  const pickMode = (m: QuotaPick) => { setMode(m); remember("mx.quota", m); if (m !== "week") setBack(0); };
   // ← → step the Quota week when nothing else wants the keys (the week line takes them while focused)
   useEffect(() => {
     if (tab !== "quota" || mode !== "week") return;
@@ -143,7 +149,7 @@ export default function App() {
         </div>
 
         <div className="period" data-fixed={tab === "quota" || tab === "credits" ? "" : undefined}>
-          <h1 className="page-title">{TABS.find((t) => t.id === tab)?.title}</h1>
+          <h1 className="page-title">{tab === "quota" && mode === "api" ? "Claude API credit" : TABS.find((t) => t.id === tab)?.title}</h1>
           {tab === "credits" && <>
           <Seg label="Credits of" value={provider} options={CREDIT_PROVIDERS} onPick={pickProvider} />
           <div className="period-end">
@@ -168,7 +174,12 @@ export default function App() {
             {back === 0 ? "This week" : back === 1 ? "Last week" : `${back} weeks back`}
             <small>{week && week.back === back ? `${dayOf(week.start, week.tz)} → ${dayOf(week.reset, week.tz)}` : " "}</small>
           </div>
-          </> : (
+          </> : mode === "api" ? (
+          <div className="period-label">
+            This credit
+            <small>{cycle ? `${dayOf(cycle.start, cycle.tz)} → ${dayOf(cycle.reset, cycle.tz)}` : " "}</small>
+          </div>
+          ) : (
           <div className="period-label">
             {!week ? "5-hour window" : week.five ? "This window" : "No window open"}
             <small>{!week ? " " : week.five ? `${hhmm(week.five.start, week.tz)} → ${hhmm(week.five.reset, week.tz)}` : "opens with the first message"}</small>
@@ -195,7 +206,8 @@ export default function App() {
         {error && tab !== "quota" && tab !== "credits" && <p className="err">The hub did not answer ({error}). Retrying every minute.</p>}
         {!data && !error && tab !== "quota" && tab !== "credits" && <p className="empty">Reading the meters…</p>}
         {data && tab === "now"       && <Now data={data} unit={unit} go={go} />}
-        {tab === "quota"             && <Quota back={back} mode={mode} onBack={setBack} onWeek={setWeek} />}
+        {tab === "quota" && mode === "api" && <ApiCredit onCycle={setCycle} />}
+        {tab === "quota" && mode !== "api" && <Quota back={back} mode={mode} onBack={setBack} onWeek={setWeek} />}
         {tab === "credits"           && <Credits provider={provider} onMonth={setMonth} />}
         {data && tab === "machines"  && <Machines data={data} unit={unit} />}
         {data && tab === "harnesses" && <Harnesses data={data} unit={unit} />}

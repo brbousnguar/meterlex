@@ -354,7 +354,7 @@ function OpenWindow({ o, now, tz, hhmm }: { o: FiveHourOpen; now: string; tz: st
 }
 
 /** One track for the week: the fill is what is used, the tick is where the week is. */
-export function Meter({ used, elapsed, projected, anchored, live, span = "week", alarm = false }: { used: number | null; elapsed: number; projected: number | null; anchored: boolean; live: boolean; span?: string; alarm?: boolean }) {
+export function Meter({ used, elapsed, projected, anchored, live, span = "week", alarm = false, tick = "now" }: { used: number | null; elapsed: number; projected: number | null; anchored: boolean; live: boolean; span?: string; alarm?: boolean; tick?: string }) {
   const u = Math.min(100, used ?? 0);
   const ahead = used !== null && used > elapsed;
   return (
@@ -365,7 +365,7 @@ export function Meter({ used, elapsed, projected, anchored, live, span = "week",
       {projected !== null && projected > u && (
         <i className="quota-proj" style={{ left: `${u}%`, width: `${Math.min(100, projected) - u}%` }} />
       )}
-      {anchored && live && <i className="quota-now" style={{ left: `${elapsed}%` }}><b>now</b></i>}
+      {anchored && live && <i className="quota-now" style={{ left: `${elapsed}%` }}><b>{tick}</b></i>}
     </div>
   );
 }

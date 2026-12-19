@@ -778,7 +778,7 @@ def test_a_reading_carries_the_month_by_key_and_goes_without_it_when_that_call_f
 def test_credits_saves_and_clears_a_key_cap(tmp_path, monkeypatch):
     monkeypatch.setenv("METERLEX_HOME", str(tmp_path))
     monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
-    for var in ("OPENROUTER_API_KEY", "OPENAI_ADMIN_KEY"):
+    for var in ("OPENROUTER_API_KEY", "OPENAI_ADMIN_KEY", "ANTHROPIC_ADMIN_KEY"):
         monkeypatch.delenv(var, raising=False)
     cfg = lambda: json.loads((tmp_path / "config.json").read_text())
     mc.main(["credits", "--elevenlabs-cap", "site=60000", "--elevenlabs-cap", "app=5000"])
@@ -965,3 +965,143 @@ def test_his_ok_lets_one_spend_through(monkeypatch, capsys):
     code, text = pace_cli(monkeypatch, capsys, ["videos", "--cost", "1000"])
     assert code == 0 and "over by" in text and "let through" in text
     assert pace_cli(monkeypatch, capsys, ["videos"], reading=None, error="down")[0] == 0
+
+
+# the Claude API credit (#109): the Console's cost API by UTC day and workspace, amounts in cents
+NOW_API = 1_797_694_200.0                     # 2026-12-19 15:30 UTC
+API_DAYS = {"data": [
+    {"starting_at": "2026-11-20T00:00:00Z", "ending_at": "2026-11-21T00:00:00Z", "group": {"workspace_id": "wrkspc_agents"},
+     "cost": {"currency": "USD", "amount": "500.000000", "list_amount": "500.000000", "requests": 3}},
+    {"starting_at": "2026-12-14T00:00:00Z", "ending_at": "2026-12-15T00:00:00Z", "group": {"workspace_id": "wrkspc_agents"},
+     "cost": {"currency": "USD", "amount": "1234.567800", "list_amount": "1300", "requests": 40}},
+    {"starting_at": "2026-12-14T00:00:00Z", "ending_at": "2026-12-15T00:00:00Z", "group": {"workspace_id": "wrkspc_apps"},
+     "cost": {"currency": "USD", "amount": "99.5", "list_amount": "99.5", "requests": 7}},
+], "has_more": True, "next_page": "page_2", "data_refreshed_at": "2026-12-19T09:00:00Z"}
+API_DAYS_2 = {"data": [
+    {"starting_at": "2026-12-02T00:00:00Z", "ending_at": "2026-12-03T00:00:00Z", "group": {"workspace_id": "wrkspc_dflt"},
+     "cost": {"currency": "USD", "amount": "10", "list_amount": "10", "requests": 1}},
+], "has_more": False, "next_page": None, "data_refreshed_at": "2026-12-19T09:00:00Z"}
+API_TODAY = {"data": [
+    {"starting_at": "2026-12-19T00:00:00Z", "ending_at": "2026-12-19T15:00:00Z", "group": {"workspace_id": "wrkspc_agents"},
+     "cost": {"currency": "USD", "amount": "250", "list_amount": "250", "requests": 9}},
+], "has_more": False, "next_page": None, "data_refreshed_at": "2026-12-19T09:00:00Z"}
+API_WORKSPACES = {"data": [{"id": "wrkspc_agents", "name": "agents"}, {"id": "wrkspc_apps", "name": "apps"},
+                           {"id": "wrkspc_dflt", "name": "Default"}, {"id": "wrkspc_vendex", "name": "vendex"}],
+                  "has_more": False, "last_id": "wrkspc_vendex"}
+API_CFG = {"anthropic_credit": 200, "anthropic_renews": 14, "anthropic_caps": {"agents": 160, "apps": 30, "vendex": 5}}
+
+
+def test_the_credit_cycle_runs_from_one_renewal_day_to_the_next():
+    assert mc.credit_cycle(NOW_API, 14) == (1_797_206_400, 1_799_884_800)              # 14 Dec → 14 Jan
+    assert mc.credit_cycle(1_797_206_400 - 1, 14) == (1_794_614_400, 1_797_206_400)     # a second before: 14 Nov → 14 Dec
+    assert mc.credit_cycle(NOW_API, 1) == (1_796_083_200, 1_798_761_600)                # a calendar month
+
+
+def test_a_cost_amount_in_cents_becomes_micro_dollars():
+    assert mc.cents_to_micro("41280.000000") == 412_800_000                         # $412.80
+    assert mc.cents_to_micro("0.000150") == 2 and mc.cents_to_micro(99.5) == 995_000
+
+
+def test_the_api_credit_reading_counts_the_cycle_the_days_and_each_workspaces_month(monkeypatch):
+    asked = []
+
+    def fake(key, path, params, beta=False):
+        q = dict(params)
+        asked.append((path, q, beta))
+        if path.endswith("/workspaces"):
+            return API_WORKSPACES
+        if q.get("time_bucket_width") == "1d":
+            return API_DAYS_2 if q.get("page") == "page_2" else API_DAYS
+        return API_TODAY
+
+    monkeypatch.setenv("ANTHROPIC_ADMIN_KEY", "sk-ant-admin01-test")
+    monkeypatch.setattr(mc, "_anthropic", fake)
+    reading, error = mc.read_anthropic(dict(API_CFG), NOW_API)
+    assert error is None
+    days = [q for p, q, b in asked if q.get("time_bucket_width") == "1d"]
+    assert days[0]["starting_at"] == "2026-11-19T00:00:00Z" and days[0]["ending_at"] == "2026-12-19T00:00:00Z"
+    assert days[0]["group_by[]"] == "workspace_id" and days[1]["page"] == "page_2"
+    today = next(q for p, q, b in asked if p.endswith("/cost") and "time_bucket_width" not in q)
+    assert today["starting_at"] == "2026-12-19T00:00:00Z" and today["ending_at"] == "2026-12-19T15:00:00Z"
+    assert all(b for p, q, b in asked if p.endswith("/cost"))                    # the beta header on the cost API
+    assert reading["provider"] == "anthropic" and reading["limit"] == 200_000_000
+    assert reading["used"] == 12_345_678 + 995_000 + 2_500_000                  # since 14 Dec; 20 Nov and 2 Dec are before
+    assert reading["resets_at"] == 1_799_884_800 and reading["as_of"] == "2026-12-19T09:00:00Z"
+    assert reading["days"][0] == {"day": "2026-11-20", "used": 5_000_000}
+    assert reading["days"][-1] == {"day": "2026-12-19", "used": 2_500_000}
+    assert reading["keys"] == [
+        {"name": "agents", "used": 14_845_678, "resets_at": 1_798_761_600, "cap": 160_000_000},
+        {"name": "apps", "used": 995_000, "resets_at": 1_798_761_600, "cap": 30_000_000},
+        {"name": "Default", "used": 100_000, "resets_at": 1_798_761_600},
+        {"name": "vendex", "used": 0, "resets_at": 1_798_761_600, "cap": 5_000_000}]   # a limit, no use yet
+
+
+def test_the_api_credit_says_an_admin_key_is_wanted_and_sends_nothing_without_one(tmp_path, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_ADMIN_KEY", raising=False)
+    sent = []
+    monkeypatch.setattr(mc, "_hub", lambda cfg, path, body=None: sent.append(body) or {})
+    assert mc.anthropic_flush({"machine": "m"}, {}, NOW_API) == (0, None) and not sent
+
+    def refuse(key, path, params, beta=False):
+        raise urllib.error.HTTPError(path, 401, "unauthorized", {}, None)
+
+    monkeypatch.setenv("ANTHROPIC_ADMIN_KEY", "sk-ant-api03-not-admin")
+    monkeypatch.setattr(mc, "_anthropic", refuse)
+    state = {}
+    assert mc.anthropic_flush({"machine": "m"}, state, NOW_API) == (0, None)
+    assert "Admin API key" in state["anthropic"]["error"] and "at" not in state["anthropic"] and not sent
+
+
+def test_run_sends_the_api_credit_every_fifteen_minutes_without_the_key(tmp_path, monkeypatch):
+    (tmp_path / "admin.env").write_text("ANTHROPIC_ADMIN_KEY=sk-ant-admin01-secret\n")
+    monkeypatch.delenv("ANTHROPIC_ADMIN_KEY", raising=False)
+    cfg = {"machine": "m", "hub": "http://hub", "key": "k", "anthropic_env": str(tmp_path / "admin.env"), **API_CFG}
+    keys, sent = [], []
+
+    def fake(key, path, params, beta=False):
+        keys.append(key)
+        if path.endswith("/workspaces"):
+            return API_WORKSPACES
+        return {"data": [], "has_more": False} if dict(params).get("time_bucket_width") else API_TODAY
+
+    monkeypatch.setattr(mc, "_anthropic", fake)
+    monkeypatch.setattr(mc, "_hub", lambda cfg, path, body=None: sent.append(body) or {})
+    state = {}
+    assert mc.anthropic_flush(cfg, state, NOW_API) == (1, None)
+    assert set(keys) == {"sk-ant-admin01-secret"} and "sk-ant-admin01-secret" not in json.dumps(sent)
+    assert sent[0]["credits"][0]["used"] == 2_500_000 and sent[0]["turns"] == []
+    assert state["anthropic"]["last"].startswith("anthropic $2.50 spent since the renewal, $197.50 left of $200.00")
+    assert mc.anthropic_flush(cfg, state, NOW_API + 600) == (0, None)        # not due yet
+    assert mc.anthropic_flush(cfg, state, NOW_API + 900) == (1, None)
+
+
+def test_credits_saves_the_api_credit_its_renewal_and_the_workspace_limits(tmp_path, monkeypatch):
+    monkeypatch.setenv("METERLEX_HOME", str(tmp_path))
+    for var in ("ELEVENLABS_API_KEY", "OPENROUTER_API_KEY", "OPENAI_ADMIN_KEY", "ANTHROPIC_ADMIN_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    cfg = lambda: json.loads((tmp_path / "config.json").read_text())
+    mc.main(["credits", "--anthropic-credit", "200", "--anthropic-renews", "14",
+             "--anthropic-cap", "agents=160", "--anthropic-cap", "dev-tools=5"])
+    assert cfg()["anthropic_credit"] == 200 and cfg()["anthropic_renews"] == 14
+    assert cfg()["anthropic_caps"] == {"agents": 160, "dev-tools": 5}
+    mc.main(["credits", "--anthropic-cap", "dev-tools="])
+    assert cfg()["anthropic_caps"] == {"agents": 160}
+    assert mc.main(["credits", "--anthropic-renews", "31"]) == 2 and cfg()["anthropic_renews"] == 14
+    assert mc.main(["credits", "--anthropic-cap", "agents=lots"]) == 2 and cfg()["anthropic_caps"] == {"agents": 160}
+
+
+def test_credits_asks_for_an_admin_key_and_keeps_it_in_a_private_file(tmp_path, monkeypatch):
+    import getpass
+    monkeypatch.setenv("METERLEX_HOME", str(tmp_path))
+    for var in ("ELEVENLABS_API_KEY", "OPENROUTER_API_KEY", "OPENAI_ADMIN_KEY", "ANTHROPIC_ADMIN_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(mc, "ANTHROPIC_KEY_FILE", str(tmp_path / "anthropic" / "admin.env"))
+    monkeypatch.setattr(getpass, "getpass", lambda prompt="": "sk-ant-api03-a-workspace-key")
+    assert mc.main(["credits", "--anthropic-ask"]) == 2 and not (tmp_path / "anthropic").exists()
+    monkeypatch.setattr(getpass, "getpass", lambda prompt="": " sk-ant-admin01-pasted \n")
+    monkeypatch.setattr(mc, "_anthropic", lambda key, path, params, beta=False: {"data": []})
+    mc.main(["credits", "--anthropic-ask"])
+    saved = tmp_path / "anthropic" / "admin.env"
+    assert saved.read_text() == "ANTHROPIC_ADMIN_KEY=sk-ant-admin01-pasted\n"
+    assert saved.stat().st_mode & 0o777 == 0o600
+    assert json.loads((tmp_path / "config.json").read_text())["anthropic_env"] == str(saved)
