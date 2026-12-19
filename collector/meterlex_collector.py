@@ -2026,7 +2026,8 @@ ANTHROPIC_DAYS = 30         # full UTC days read before today: a request spans a
 ANTHROPIC_KEY_FILE = "~/.config/anthropic/admin.env"
 ANTHROPIC_PAGES = 10
 ANTHROPIC_KEYS = ("the cost API wants an Admin API key, or an API key whose scope is the organization, "
-                  "not a workspace")
+                  "not a workspace; an individual Console org refuses the second (403 or 404) and has no Admin "
+                  "keys until it is converted to a team organization")
 
 
 def anthropic_key(cfg: dict) -> Optional[str]:
@@ -2235,7 +2236,7 @@ def save_anthropic_key(cfg: dict) -> int:
     refused = check_anthropic_key(key, time.time())
     if refused:
         print(f"not saved. {refused}", file=sys.stderr)
-        print(f"({ANTHROPIC_KEYS}: Settings → Admin keys, or API keys → Create key → Scope)", file=sys.stderr)
+        print(f"({ANTHROPIC_KEYS}. Settings → Admin keys, or API keys → Create key → Scope)", file=sys.stderr)
         return 2
     path = Path(os.path.expanduser(ANTHROPIC_KEY_FILE))
     path.parent.mkdir(parents=True, exist_ok=True)

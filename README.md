@@ -284,10 +284,11 @@ org's spend by UTC day and workspace (`GET /v1/organizations/analytics/cost`,
 beta `analytics-usage-cost-2026-08-24`), and only to an **Admin API key**
 (`sk-ant-admin…`, Console → Settings → Admin keys) or to an API key whose
 **scope is the organization**, not a workspace (API keys → Create key → Scope).
-An individual Console account can't make an Admin key until it becomes a team
-organization; the second kind spares that step. The API reports neither the
-credit, nor the day it renews, nor a workspace's spend limit, so those are set
-on the collector:
+Neither works in an individual Console org: it makes no Admin key until it is
+converted to a team organization, and it answers a key scoped to the
+organization with 403 ("Missing permissions"), or 404 on the cost endpoint.
+The API reports neither the credit, nor the day it renews, nor a workspace's
+spend limit, so those are set on the collector:
 
 ```bash
 python3 collector/meterlex_collector.py credits --anthropic-ask          # paste the key, hidden
