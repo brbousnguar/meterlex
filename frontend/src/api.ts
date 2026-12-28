@@ -24,6 +24,11 @@ async function patch<T>(path: string, body: unknown): Promise<T> {
   if (!r.ok) throw new Error(`${r.status} ${path}`);
   return r.json();
 }
+async function del<T>(path: string): Promise<T> {
+  const r = await fetch(`${BASE}${path}`, { method: "DELETE" });
+  if (!r.ok) throw new Error(`${r.status} ${path}`);
+  return r.json();
+}
 async function post<T>(path: string, body?: unknown): Promise<T> {
   const r = await fetch(`${BASE}${path}`, body === undefined ? { method: "POST" } : {
     method: "POST",
@@ -393,6 +398,22 @@ export type CreditAgent = {
   last_at: string;
 };
 
+/** A read of the Console's billing page (#117): the hub asks, a script on its machine opens the page in a
+ *  browser signed in there, and the balance comes in by itself. */
+export type ConsoleRead = {
+  /** false on a hub without the reader: the balance is typed */
+  available: boolean;
+  /** the browser it uses, as it reads in a sentence: "the laptop's Chrome" */
+  browser: string;
+  state: "idle" | "asked" | "running" | "stopping" | "done" | "failed" | "stopped";
+  /** why it failed, a sentence */
+  error: string | null;
+  /** since it was asked for, while it goes */
+  seconds: number | null;
+  /** how long the last ones took */
+  usual: number;
+};
+
 /** One API key's month against its own cap, set on the collector since ElevenLabs doesn't say it (#99). */
 export type CreditKey = {
   name: string;
@@ -446,6 +467,10 @@ export const api = {
   /** the Claude API credit left on the Console's billing page now; null takes the last one back (#115) */
   setClaudeBalance: (usd: number | null, whole?: { credit: number; renews_at: string }) =>
     put<Credits>("/api/credits/anthropic/balance", { usd, ...whole }),
+  consoleRead: () => get<ConsoleRead>("/api/credits/anthropic/read"),
+  /** read the balance on the Console's billing page now; answers at once, `consoleRead` follows it (#117) */
+  startConsoleRead: () => put<ConsoleRead>("/api/credits/anthropic/read", {}),
+  stopConsoleRead: () => del<ConsoleRead>("/api/credits/anthropic/read"),
   /** credits just bought on the OpenAI billing page, before tax: added to the balance, today the top-up day (#91) */
   addOpenAICredits: (usd: number) => post<Prepaid>("/api/credits/openai/credits", { usd }),
   /** measure the OpenRouter meter from its latest reading; false goes back to the last top-up (#93) */

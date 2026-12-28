@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Seg, { useThumb } from "./components/Seg";
 import { PullToRefresh, RefreshButton, reload } from "./components/Refresh";
 import { api, QUOTA_WEEKS_BACK, type Overview, type Period } from "./api";
@@ -78,6 +78,9 @@ export default function App() {
   const [data, setData] = useState<Overview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const tabs = useThumb<HTMLElement>(tab);
+  // the API credit reads its balance off the Console where the hub can (#117); anywhere else a refresh reloads
+  const readCredit = useRef<(() => Promise<unknown>) | null>(null);
+  const refresh = useCallback(() => (readCredit.current ?? reload)(), []);
 
   // `read` resolves once the overview is in (the refresh button waits on it); `load` never throws.
   const read = useCallback(() =>
@@ -143,9 +146,9 @@ export default function App() {
               </button>
             ))}
           </nav>
-          {/* Quota and Credits read their own figures, so there the button reloads the page;
-              elsewhere it re-reads the overview in place and keeps the period in view. */}
-          <RefreshButton onRefresh={tab === "quota" || tab === "credits" ? reload : read} />
+          {/* Quota and Credits read their own figures, so there the button reloads the page (or reads the
+              API credit's balance); elsewhere it re-reads the overview in place and keeps the period in view. */}
+          <RefreshButton onRefresh={tab === "quota" || tab === "credits" ? refresh : read} />
         </div>
 
         <div className="period" data-fixed={tab === "quota" || tab === "credits" ? "" : undefined}>
@@ -206,7 +209,7 @@ export default function App() {
         {error && tab !== "quota" && tab !== "credits" && <p className="err">The hub did not answer ({error}). Retrying every minute.</p>}
         {!data && !error && tab !== "quota" && tab !== "credits" && <p className="empty">Reading the meters…</p>}
         {data && tab === "now"       && <Now data={data} unit={unit} go={go} />}
-        {tab === "quota" && mode === "api" && <ApiCredit onCycle={setCycle} />}
+        {tab === "quota" && mode === "api" && <ApiCredit onCycle={setCycle} refresh={readCredit} />}
         {tab === "quota" && mode !== "api" && <Quota back={back} mode={mode} onBack={setBack} onWeek={setWeek} />}
         {tab === "credits"           && <Credits provider={provider} onMonth={setMonth} />}
         {data && tab === "machines"  && <Machines data={data} unit={unit} />}
@@ -215,8 +218,9 @@ export default function App() {
         {tab === "more" && <More onReload={load} />}
       </main>
 
-      {/* The installed app: a pull reloads, so every screen's figures and the newest build come in. */}
-      <PullToRefresh />
+      {/* The installed app: a pull reloads, so every screen's figures and the newest build come in.
+          On the API credit it reads the balance instead, like the button. */}
+      <PullToRefresh onRefresh={refresh} />
     </div>
   );
 }

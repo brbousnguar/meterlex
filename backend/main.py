@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 from zoneinfo import ZoneInfo
-from fastapi import FastAPI, Depends, Header, HTTPException, Query
+from fastapi import FastAPI, Depends, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from sqlmodel import Session, select, func
 
@@ -24,6 +24,7 @@ import ingest
 import machines
 import quota as quota_view
 import claude_credit
+import console_read
 import credits as credits_view
 import prepaid
 
@@ -903,6 +904,30 @@ def put_anthropic_balance(payload: dict, session: Session = Depends(get_session)
         except ValueError as e:
             raise HTTPException(400, str(e))
     return claude_credit.view(session, datetime.utcnow(), LOCAL_TZ)
+
+
+@app.get("/api/credits/anthropic/read")
+def get_console_read():
+    """The last read of the Console's billing page (#117): `state` is idle, asked, running, stopping,
+    done, failed (`error` says why) or stopped; `available` is false on a hub without the reader."""
+    return console_read.view()
+
+
+@app.put("/api/credits/anthropic/read")
+def put_console_read(request: Request):
+    """Read the credit left on the Console's billing page now, in the browser the hub's reader uses.
+    Returns at once with the state; the balance comes in by itself when it is read."""
+    if request.headers.get("sec-fetch-site") == "cross-site":     # another site has no business opening his browser
+        raise HTTPException(403, "not from another site")
+    if not console_read.BROWSER:
+        raise HTTPException(409, "this hub has no reader: set CONSOLE_READER (README, The Claude API credit)")
+    return console_read.ask()
+
+
+@app.delete("/api/credits/anthropic/read")
+def delete_console_read():
+    """Stop the read that is going."""
+    return console_read.stop()
 
 
 @app.put("/api/credits/openai/balance")

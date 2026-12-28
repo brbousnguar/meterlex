@@ -119,6 +119,7 @@ Docker Compose automatically reads `.env` from the repository root.
 | --- | --- |
 | `HUB_MACHINE` | The machine name for history stored before collectors reported per machine: use the name the hub machine's own collector reports under |
 | `LOCAL_TZ` | The zone periods are counted in (default `Europe/Paris`). A week starts Monday 00:00 there and a day at local midnight; rows stay stored in UTC |
+| `CONSOLE_READER` | The browser that reads the Claude API credit off the Console's billing page, as the page names it; empty, the balance is typed. See [Reading the balance instead of typing it](#reading-the-balance-instead-of-typing-it) |
 | `PRICES_URL` | Where Ratelex is reachable from a browser. The Prices link on the More screen points there; leave empty to hide it |
 | `OPENCLAW_SPEND_URL` | Where [Clawlex](https://github.com/brbousnguar/clawlex) is reachable, for per-agent and per-run detail. The More screen links there; leave empty to hide it |
 
@@ -344,6 +345,37 @@ replies since the credit renewed, their share of it and their last seven days;
 *Everything else* is what left the credit and is no reply on record. An Admin
 key, once the collector has one, takes over.
 
+#### Reading the balance instead of typing it
+
+On a Mac with a Chrome that is signed in to the Console, the refresh can read the
+balance itself. It needs [Claude Code](https://code.claude.com/docs) with its
+Chrome extension, driven by a `brb-chrome` command: any program that takes
+`read --json --budget N --timeout S --wait S --model M [--browser NAME] -- PROMPT`,
+opens the page read-only and prints `{"ok": true, "transcript": "<its .jsonl>"}`, or
+`{"ok": false, "exit": N}` (2 Claude's sign-in ended, 5 the browser is busy, 6 it
+can't be reached, 7 the site wants a sign-in). `METERLEX_CHROME` names it.
+
+```bash
+python3 host/console_balance.py --print      # one read, printed; nothing is saved
+python3 host/console_balance.py --install    # a LaunchAgent that waits for the hub's requests
+echo "CONSOLE_READER=the laptop's Chrome" >> .env && docker compose up -d
+```
+
+`CONSOLE_READER` is the browser's name on the page. **Read the balance now**, the
+refresh in the header and a pull on the phone then do the same thing on the API
+credit view: the hub writes `data/console-read.request`, launchd starts the script,
+the script opens the billing page and sends the credit left, the whole credit and
+its renewal to the hub. It takes 10 to 20 seconds, with **Stop** beside the bar, and
+says why when it fails (the laptop is asleep, the Console wants a sign-in…). Typing
+stays as the other way in.
+
+- Nothing is read unless someone asks: no schedule, and opening the page starts nothing.
+- The figures come from the page's own text, never from what the model says about it.
+- `METERLEX_BROWSER` picks another browser that `brb-chrome` knows, and
+  `METERLEX_READ_MODEL` another model; set them when you run `--install`, which keeps
+  them. The log is `~/.config/meterlex/console-balance.log`, and `--uninstall` removes
+  the agent.
+
 ### ElevenLabs credits
 
 ElevenLabs bills text to speech in credits a month: a limit, a count, and the
@@ -487,7 +519,8 @@ backend/
   main.py           FastAPI application and REST API
   ingest.py         Stores collectors' batches: one row per reply, tool attribution, pricing
   machines.py       Machine keys (stored hashed)
-  claude_credit.py  The Claude API credit without an Admin key: typed balances, and the agents' replies between them
+  claude_credit.py  The Claude API credit without an Admin key: its balances, and the agents' replies between them
+  console_read.py   Asks the host for a read of the Console's billing page, and says how it goes
   credits.py        ElevenLabs credits and the Claude API credit: the month, pace and projection from the collector's readings
   prepaid.py        OpenRouter and OpenAI balances: what is left, the spend by day, how long it lasts
   manage.py         Admin commands: machine keys, legacy dedupe, quota plan
@@ -495,6 +528,8 @@ backend/
                     at the rate in force on the turn's day
   models.py         SQLModel schema (UsageTurn, Machine, ModelPrice, Setting, ManualBill, CreditReading, CreditDay, CreditKey, BalanceReading)
   database.py       Engine, session helpers, column migrations
+host/
+  console_balance.py  Reads the balance off the Console's billing page when the hub asks (macOS, launchd)
 frontend/
   src/
     App.tsx         Shell: header, tabs, period and unit controls
@@ -587,6 +622,7 @@ paths.
 | `PUT` | `/api/credits/openai/balance` | `{"usd": 12.34, "topped_up": "2026-10-07"}`: the balance on the OpenAI billing page now (`null` clears it) and, optionally, the day of the last top-up; returns the OpenAI view |
 | `GET` | `/api/credits?provider=anthropic` | The Claude API credit, in micro-dollars, in the shape of the metered month: from the Console's costs with an Admin key (`keys` are workspaces), or from typed balances (`source: "balance"`), with `balance` (the last one, what the estimate added since and by how much it raised the replies' cost), `agents`, `other_used` and each day's agents |
 | `PUT` | `/api/credits/anthropic/balance` | `{"usd": 62.5}`: the credit left on the Console's billing page now (`null` takes the last one back). The first comes with `"credit": 100, "renews_at": "2027-02-01T09:00:00Z"`; `"at"` dates a balance read earlier. Returns the credit's view |
+| `GET` `PUT` `DELETE` | `/api/credits/anthropic/read` | The read of the Console's billing page: where it is (`state`, `seconds`, `usual`, `error`), ask for one, stop it. `PUT` answers at once; 409 on a hub without `CONSOLE_READER` |
 | `GET` | `/api/sessions/{session_id}/usage` | One session's turns, tokens (input, output, cache), cost in EUR and USD, the same per model, first and last turn, and active seconds (gaps between turns, each capped at 5 minutes). `?from=` / `?to=` (ISO 8601, UTC without an offset) limit it to `[from, to)`. Subagent turns are stored under the parent session's id, so they are included. An unknown id answers `found: false` with zeros. Worklex uses it for the cost of each issue |
 | `GET` | `/api/summary` | Per-tool cost summary with subscription comparison (`?machine=` filters) |
 | `GET` | `/api/projects/mine` | The project labels stored for the calling machine (collector key) |

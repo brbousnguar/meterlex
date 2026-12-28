@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type MutableRefObject, type ReactNode } from "react";
 import { api, type CreditAgent, type CreditKey, type Credits } from "../api";
 import Bars, { type BarPoint } from "../components/Bars";
+import ReadBalance, { useConsoleRead } from "../components/ConsoleRead";
 import MonthLine, { type MonthWords } from "../components/MonthLine";
 import { fmtUsd, fmtUsdShort, pct } from "../lib";
 import type { CreditsMonth } from "./Credits";
@@ -16,7 +17,8 @@ import { Meter } from "./Quota";
    Without an Admin key (#115: an individual Console org can't make one) the same view stands on the balance
    he types from the Console's billing page (`c.balance`). The hub follows the credit between balances with
    what the agents' replies cost, so the figures run to now, exact at each balance and an estimate elsewhere,
-   and the workspaces give way to the agents. */
+   and the workspaces give way to the agents. Where the hub can open that page itself (#117), its button comes
+   first, and typing is the other way in. */
 
 const ALARM_PCT = 90;
 const usd = (micro: number) => fmtUsd(micro / 1e6);
@@ -35,7 +37,11 @@ const left = (days: number) => {
   return h >= 24 ? `${Math.floor(h / 24)}d ${h % 24}h` : `${h}h`;
 };
 
-export default function ApiCredit({ onCycle }: { onCycle: (m: CreditsMonth | null) => void }) {
+export default function ApiCredit({ onCycle, refresh }: {
+  onCycle: (m: CreditsMonth | null) => void;
+  /** what the header's refresh and the phone's pull run while this view is open: null, the page reloads */
+  refresh: MutableRefObject<(() => Promise<unknown>) | null>;
+}) {
   const [c, setC] = useState<Credits | null>(null);
   const [error, setError] = useState<string | null>(null);
   const take = useCallback((d: Credits) => {
@@ -43,18 +49,28 @@ export default function ApiCredit({ onCycle }: { onCycle: (m: CreditsMonth | nul
     setError(null);
     onCycle(d.window ? { start: d.window.start, reset: d.window.reset, tz: d.tz } : null);
   }, [onCycle]);
-  const load = useCallback(() => {
-    api.credits("anthropic").then(take).catch((e) => setError(String(e.message ?? e)));
-  }, [take]);
+  const figures = useCallback(() => api.credits("anthropic").then(take), [take]);
+  const load = useCallback(() => { figures().catch((e) => setError(String(e.message ?? e))); }, [figures]);
+  const page = useConsoleRead(figures);
+  // the Console's own costs (an Admin key) come in by themselves: there is no balance to read then
+  const reads = !!page.read?.available && !!c && (!c.reading || !!c.balance);
+  const { start } = page;
+  useEffect(() => {
+    refresh.current = reads ? start : null;
+    return () => { refresh.current = null; };
+  }, [refresh, reads, start]);
   useEffect(() => { load(); const t = setInterval(load, 60_000); return () => clearInterval(t); }, [load]);
 
   if (error) return <p className="err">The hub did not answer ({error}). Retrying every minute.</p>;
   if (!c) return <p className="empty">Reading the Claude API credit…</p>;
+  const form = <BalanceForm c={c} onSaved={take} />;
+  const reader = reads && page.read
+    ? <ReadBalance {...page} read={page.read} left={c.balance ? usd(c.balance.left) : null}>{form}</ReadBalance> : null;
   if (!c.reading || !c.window) {
     return (
       <div className="quota api-credit">
-        <p className="empty">Type the balance the Console shows, and Meterlex follows the credit from there.</p>
-        <BalanceForm c={c} onSaved={take} />
+        <p className="empty">{reader ? "Read" : "Type"} the balance the Console shows, and Meterlex follows the credit from there.</p>
+        {reader ?? form}
         <p className="rank-sub quota-note">
           An org that can make an Admin API key doesn&apos;t need this: run <span className="mono">credits --anthropic-ask</span> on
           the machine that is to hold the key, and the collector sends the Console&apos;s own costs every 15 minutes.
@@ -62,10 +78,10 @@ export default function ApiCredit({ onCycle }: { onCycle: (m: CreditsMonth | nul
       </div>
     );
   }
-  return <div className="quota api-credit"><Cycle c={c} onSaved={take} /></div>;
+  return <div className="quota api-credit"><Cycle c={c} onSaved={take} reader={reader} /></div>;
 }
 
-function Cycle({ c, onSaved }: { c: Credits; onSaved: (c: Credits) => void }) {
+function Cycle({ c, onSaved, reader }: { c: Credits; onSaved: (c: Credits) => void; reader: ReactNode }) {
   const tz = c.tz;
   const when = (iso: string) => new Date(iso).toLocaleString("en-GB", {
     timeZone: tz, weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -192,6 +208,8 @@ function Cycle({ c, onSaved }: { c: Credits; onSaved: (c: Credits) => void }) {
         </div>
       </section>
 
+      {reader}
+
       <section className="section bare">
         <div className="rail lift">
           <div className="stat">
@@ -228,7 +246,7 @@ function Cycle({ c, onSaved }: { c: Credits; onSaved: (c: Credits) => void }) {
         </div>
       </section>
 
-      {b && <TypeBalance c={c} onSaved={onSaved} />}
+      {b && !reader && <TypeBalance c={c} onSaved={onSaved} />}
 
       {b && (
         <section className="section">

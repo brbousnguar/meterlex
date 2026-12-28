@@ -1,0 +1,2 @@
+### Added
+- **Refresh reads the Claude API credit** from the Console's billing page (#117): on the API credit view, *Read the balance now*, the header's refresh and a pull on the phone open the page in a Chrome signed in there and bring the balance, the credit and its renewal in, in 10 to 20 seconds. It shows how far it is, can be stopped, and says why when it can't. Only on a press, never by itself; typing the balance stays. It needs a reader on the hub's Mac (`host/console_balance.py --install`) and `CONSOLE_READER` in `.env`.

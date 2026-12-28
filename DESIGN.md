@@ -90,6 +90,9 @@ two harnesses can end up neighbours:
 
 On the API credit view (#115) every agent's bar is the Claude clay and *Everything else* is `--ink-3`:
 the bars rank one measure, so an agent has a name and no colour of its own.
+Reading the balance (#117) is that view's one action, right under the reading: one Atlas button, typing as
+a text link beside it. While it goes, the button gives its place to what it does, the seconds, a clay bar on
+`--surface-2` and **Stop**.
 
 **ElevenLabs** (added 2026-10-25, #73) is not a harness: it is a metered service with
 a tab of its own (Credits, #75), and its meter, month line and day bars never sit beside a harness.
