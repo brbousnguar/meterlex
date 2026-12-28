@@ -23,6 +23,7 @@ import pricing
 import ingest
 import machines
 import quota as quota_view
+import app_calls
 import claude_credit
 import console_read
 import credits as credits_view
@@ -230,6 +231,19 @@ def api_ingest(payload: dict, authorization: Optional[str] = Header(None),
     if balances:
         result["balances"] = ingest.ingest_balances(session, machine, balances)
     return {"machine": machine.name, **result}
+
+
+@app.post("/api/otel/v1/logs")
+def api_otel_logs(payload: dict, session: Session = Depends(get_session)):
+    """The usage events of the apps on this machine (#119), as their Claude Code CLI exports them.
+
+    It asks for no key: compose publishes this port on loopback, and nginx, which the
+    other machines go through, refuses the path."""
+    try:
+        app_calls.store(session, payload)
+    except (AttributeError, TypeError, ValueError):
+        raise HTTPException(400, "not an OTLP logs export")
+    return {}                               # OTLP's answer for a batch taken whole
 
 
 @app.get("/api/projects/mine")

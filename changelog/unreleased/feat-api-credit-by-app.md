@@ -1,0 +1,2 @@
+### Added
+- **By app**, on the API credit view (#119): what each app that calls Claude with an API key spent, its share of the apps' spend and its last seven days. **By agent** shows the apps as one line, so that list still adds up to the credit, and the bars by day count both. An app built on the Claude Agent SDK is switched on with environment variables, no code: the Claude Code CLI under it reports each call's model, tokens and cost to `POST /api/otel/v1/logs`. What an app spent before it was switched on stays in *Everything else*.

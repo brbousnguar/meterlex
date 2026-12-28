@@ -7,7 +7,10 @@ between two of them, and after the last one, with what the agents' replies cost.
 
 The agents' replies are OpenClaw's, billed by Anthropic itself, at API prices.
 They are never the whole of it: apps call Claude too, and OpenClaw doesn't
-record every call its key pays for. So the credit spent between the balances is
+record every call its key pays for. The apps' calls are listed beside the
+agents (app_calls.py, #119) but don't move the estimate: they are counted from
+the day each app was set to report them, and a rate that mixed days with and
+without them would be wrong on both. So the credit spent between the balances is
 compared with what the replies cost over the same time, and the spend after the
 last balance is the replies' cost raised by that much. The figures are exact at
 each balance and an estimate everywhere else, and the view says which is which.
@@ -27,7 +30,7 @@ from zoneinfo import ZoneInfo
 from sqlmodel import Session, select
 
 from credits import DAY, MIN_FOR_PROJECTION, PACE_BAND, RECENT_DAYS, _iso, month_after, month_before
-from models import BalanceReading, Setting, UsageTurn
+from models import AppCall, BalanceReading, Setting, UsageTurn
 
 PROVIDER = "anthropic"
 MACHINE = "console"                 # where a balance is read, in place of a collector's machine
@@ -178,12 +181,19 @@ class Cycle:
 
 # ── the view ─────────────────────────────────────────────────────────────────
 
-def _agents(cycle: Cycle, now: datetime, used: int) -> list:
-    """Each agent's replies in this cycle, the costliest first."""
+def _app_rows(session: Session, start: datetime, end: datetime) -> list:
+    """The apps' own calls over a stretch of time, oldest first, in the shape of Replies.rows."""
+    return [(ts, app, round(cost * MICRO)) for ts, app, cost in session.exec(
+        select(AppCall.ts, AppCall.app, AppCall.cost_usd)
+        .where(AppCall.ts >= start, AppCall.ts <= end).order_by(AppCall.ts)).all()]
+
+
+def _spenders(rows: list, now: datetime, used: int) -> list:
+    """Each agent's replies, or each app's calls, in this cycle, the costliest first."""
     week = now - RECENT_DAYS * DAY
     out: dict = {}
-    for ts, agent, cost in cycle.replies.rows:
-        a = out.setdefault(agent, {"name": agent, "used": 0, "replies": 0, "week": 0, "last_at": None})
+    for ts, name, cost in rows:
+        a = out.setdefault(name, {"name": name, "used": 0, "replies": 0, "week": 0, "last_at": None})
         a["used"] += cost
         a["replies"] += 1
         a["week"] += cost if ts > week else 0
@@ -213,6 +223,9 @@ def view(session: Session, now: datetime, tz: ZoneInfo) -> dict:
     used_pct = round(100 * used / limit, 1) if limit else None
     days_left = round((reset - now).total_seconds() / 86400, 2)
     measured = sum(cost for _, _, cost in cycle.replies.rows)
+    apps = _app_rows(session, cycle.since, now)
+    by_apps = sum(cost for _, _, cost in apps)
+    first_call = session.exec(select(AppCall.ts).order_by(AppCall.ts)).first()
     out.update({
         "plan": None, "plan_label": None, "billing": None, "split": None,
         "reading": {"at": _iso(last.ts), "machine": last.machine, "stale": now - last.ts > OLD_AFTER,
@@ -226,9 +239,12 @@ def view(session: Session, now: datetime, tz: ZoneInfo) -> dict:
             "since": used - (here.used if here else 0), "raised_pct": round(100 * (factor - 1)),
             "counts_from": _iso(cycle.since),
         },
-        "agents": _agents(cycle, now, used),
+        "agents": _spenders(cycle.replies.rows, now, used),
         "agents_used": measured,
-        "other_used": max(0, used - measured),
+        "apps": _spenders(apps, now, used),
+        "apps_used": by_apps,
+        "apps_from": _iso(first_call) if first_call else None,     # what they spent before is in other_used
+        "other_used": max(0, used - measured - by_apps),
         "agents_to": _iso(cycle.replies.times[-1]) if cycle.replies.times else None,
     })
 
@@ -256,20 +272,22 @@ def view(session: Session, now: datetime, tz: ZoneInfo) -> dict:
     out["pace"] = pace
     out["per_day_to_reset"] = round(left / days_left) if days_left >= 1 else None
 
-    # the curve by UTC day, and beside it what the agents' replies cost that day, who by
+    # the curve by UTC day, and beside it what the agents' replies and the apps' calls cost that day, who by
     by_day: dict = {}
-    for ts, agent, cost in cycle.replies.rows:
-        day = by_day.setdefault(ts.date(), {})
-        day[agent] = day.get(agent, 0) + cost
+    for kind, rows in (("agents", cycle.replies.rows), ("apps", apps)):
+        for ts, name, cost in rows:
+            day = by_day.setdefault((ts.date(), kind), {})
+            day[name] = day.get(name, 0) + cost
     days, d, today = [], start.date(), now.date()
     final = (reset - timedelta(seconds=1)).date()
     before = 0
     while d <= final:
         ends = datetime.combine(d, datetime.min.time()) + DAY
         upto = min(limit, cycle.used_at(min(ends, now), factor)) if d <= today else before
-        who = by_day.get(d, {})
         days.append({"day": d.isoformat(), "used": upto - before, "current": d == today, "future": d > today,
-                     "agents": [{"name": n, "used": c} for n, c in sorted(who.items(), key=lambda x: (-x[1], x[0]))]})
+                     **{kind: [{"name": n, "used": c} for n, c in
+                               sorted(by_day.get((d, kind), {}).items(), key=lambda x: (-x[1], x[0]))]
+                        for kind in ("agents", "apps")}})
         before = upto
         d += DAY
     out["days"] = days

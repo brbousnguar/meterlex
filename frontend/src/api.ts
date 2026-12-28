@@ -347,7 +347,8 @@ export type Credits = {
   per_day_to_reset?: number | null;
   recent_per_day?: number | null;
   /** credits by UTC day, from the reset's day to the reset ahead */
-  days?: { day: string; used: number; current: boolean; future: boolean; agents?: { name: string; used: number }[] }[];
+  days?: { day: string; used: number; current: boolean; future: boolean; agents?: { name: string; used: number }[];
+           apps?: { name: string; used: number }[] }[];
   /** the month by API key, most used first (#99); empty before the collector sends them */
   keys?: CreditKey[];
   /** the keys' own month when it isn't the credits' (#109: Console workspace limits reset on the 1st, UTC) */
@@ -379,14 +380,19 @@ export type Credits = {
   };
   agents?: CreditAgent[];
   agents_used?: number;
-  /** what left the credit and is no agent's reply on record */
+  /** the apps' own calls (#119), one row per app: `replies` counts the calls */
+  apps?: CreditAgent[];
+  apps_used?: number;
+  /** the first call an app reported: what they spent before it is in `other_used` */
+  apps_from?: string | null;
+  /** what left the credit and is on no agent's or app's record */
   other_used?: number;
   agents_to?: string | null;
   /** the days the rate was taken over */
   rate_days?: number | null;
 };
 
-/** One agent's replies paid by the Claude API credit, since it renewed (#115). */
+/** One agent's replies, or one app's calls, paid by the Claude API credit since it renewed (#115, #119). */
 export type CreditAgent = {
   name: string;
   used: number;

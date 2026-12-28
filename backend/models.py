@@ -206,3 +206,21 @@ class BalanceReading(SQLModel, table=True):
     used: Optional[int] = None          # micro-USD, all time
     ts: datetime = Field(index=True)    # when it was read, naive UTC
     machine: str = Field(default=HUB_MACHINE)
+
+
+class AppCall(SQLModel, table=True):
+    """One Claude call an app made with an API key, as the Claude Code CLI under the
+    Agent SDK reports it (#119). It is kept beside the usage turns, not among them: it
+    counts against the API credit only."""
+    __tablename__ = "app_calls"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    call_id: str = Field(index=True, unique=True)   # Anthropic's request id
+    app: str = Field(index=True)
+    ts: datetime = Field(index=True)    # naive UTC
+    model_id: str
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read: int = 0
+    cache_write: int = 0
+    cost_usd: float = 0.0               # the CLI's own figure
