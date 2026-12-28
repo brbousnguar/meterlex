@@ -157,6 +157,58 @@ def test_openclaw_resumes_after_the_last_event_it_read(tmp_path):
     assert t["turn_key"] == "run-1:2"
 
 
+def packed_db(root: Path, agent: str, events) -> Path:
+    """The newer schema: (created_at, event_json, event_payload, event_codec)."""
+    import sqlite3
+    db = root / "agents" / agent / "agent" / "openclaw-agent.sqlite"
+    db.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE trajectory_runtime_events (created_at INT, event_json TEXT, event_payload BLOB, "
+                "event_codec TEXT)")
+    con.executemany("INSERT INTO trajectory_runtime_events VALUES (?,?,?,?)", events)
+    con.commit(); con.close()
+    return db
+
+
+def test_openclaw_reads_the_compressed_events(tmp_path, monkeypatch):
+    # the decoder is Node's: what is tested here is what is done with its answer
+    monkeypatch.setattr(mc, "brotli_decode", lambda blobs: [b.decode()[3:] if b.startswith(b"br:") else None for b in blobs])
+    pack = lambda seq: b"br:" + json.dumps(model_completed(seq)).encode()
+    packed_db(tmp_path, "ecu", [
+        (10, json.dumps(model_completed(1)), None, None), (20, "", pack(2), "br"), (30, None, b"broken", "br"),
+        (40, "", pack(4), "br")])
+    state = new_state()
+    turns = list(mc.read_openclaw(tmp_path, state, False))
+    assert [t["turn_key"] for t in turns] == ["run-1:1", "run-1:2", "run-1:4"]
+    assert {t["provider"] for t in turns} == {"anthropic"}
+    assert state["files"]["oc:ecu"]["watermark"] == 40
+
+
+@pytest.mark.parametrize("codec,decode,why", [
+    ("br", lambda blobs: None, "Node not found"), ("zstd", lambda blobs: [], "codec 'zstd' unknown")])
+def test_openclaw_events_it_cannot_read_are_kept_for_the_next_run(tmp_path, monkeypatch, capsys, codec, decode, why):
+    monkeypatch.setattr(mc, "brotli_decode", decode)
+    blob = json.dumps(model_completed(2)).encode()
+    packed_db(tmp_path, "ecu", [
+        (10, json.dumps(model_completed(1)), None, None), (20, "", blob, codec),
+        (30, json.dumps(model_completed(3)), None, None)])
+    state = new_state()
+    assert [t["turn_key"] for t in mc.read_openclaw(tmp_path, state, False)] == ["run-1:1"]
+    assert state["files"]["oc:ecu"]["watermark"] == 10 and why in capsys.readouterr().err
+    monkeypatch.setattr(mc, "brotli_decode", lambda blobs: [b.decode() for b in blobs])
+    if codec == "br":
+        assert [t["turn_key"] for t in mc.read_openclaw(tmp_path, state, False)] == ["run-1:2", "run-1:3"]
+
+
+@pytest.mark.skipif(not mc.node_binary(), reason="Node reads Brotli for the collector")
+def test_brotli_blobs_through_node():
+    import subprocess
+    text = "é " + "x" * 200
+    blob = subprocess.run([mc.node_binary(), "-e", "process.stdout.write(require('zlib').brotliCompressSync(process.argv[1]))",
+                           text], capture_output=True).stdout
+    assert mc.brotli_decode([blob, b"not brotli"]) == [text, None]
+
+
 @pytest.mark.parametrize("session_key,origin", [
     ("agent:forge:cron:abc", "automated"),
     ("agent:nova:main", "automated"),               # the agent's own unattended session

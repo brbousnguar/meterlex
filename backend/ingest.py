@@ -112,6 +112,7 @@ def _normalize(raw: dict, machine: Machine) -> dict:
         "project": label_project(str(raw.get("project") or ""), machine.labels)[:500],
         "origin": raw.get("origin") if raw.get("origin") in ORIGINS else None,
         "branch": label_branch(_branch_name(raw.get("branch")), machine.labels)[:200] or None,
+        "provider": str(raw.get("provider") or "").strip().lower()[:60] or None,
         "snapshot": bool(raw.get("snapshot")),
         "reattribute": bool(raw.get("reattribute")),
         "alt_keys": [str(k)[:200] for k in (raw.get("alt_keys") or [])][:50],
@@ -180,7 +181,7 @@ def ingest_turns(session: Session, machine: Machine, turns: list, collector: Opt
             row = UsageTurn(
                 source=t["source"], session_id=t["session_id"], turn_key=t["turn_key"],
                 project=t["project"], model_id=t["model_id"], ts=t["ts"], machine=machine.name,
-                origin=t["origin"], branch=t["branch"], total_tokens=t["total_tokens"],
+                origin=t["origin"], branch=t["branch"], provider=t["provider"], total_tokens=t["total_tokens"],
                 **{f: t[f] for f in TOKEN_FIELDS},
             )
             _price(session, row, fx)
@@ -189,7 +190,8 @@ def ingest_turns(session: Session, machine: Machine, turns: list, collector: Opt
             counts["inserted"] += 1
             continue
 
-        before = tuple(getattr(row, f) for f in TOKEN_FIELDS) + (row.model_id, row.project, row.machine, row.origin, row.branch)
+        before = tuple(getattr(row, f) for f in TOKEN_FIELDS) + (
+            row.model_id, row.project, row.machine, row.origin, row.branch, row.provider)
         if t["snapshot"]:
             for f in TOKEN_FIELDS:
                 setattr(row, f, t[f])
@@ -209,7 +211,9 @@ def ingest_turns(session: Session, machine: Machine, turns: list, collector: Opt
         row.origin = row.origin or t["origin"]
         # re-attribution replaces the branch too, clearing one that no longer applies
         row.branch = t["branch"] if t["reattribute"] else (row.branch or t["branch"])
-        after = tuple(getattr(row, f) for f in TOKEN_FIELDS) + (row.model_id, row.project, row.machine, row.origin, row.branch)
+        row.provider = row.provider or t["provider"]
+        after = tuple(getattr(row, f) for f in TOKEN_FIELDS) + (
+            row.model_id, row.project, row.machine, row.origin, row.branch, row.provider)
         if after != before:
             _price(session, row, fx)
             session.add(row)

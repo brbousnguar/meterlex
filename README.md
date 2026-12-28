@@ -41,7 +41,7 @@ host; transcripts never leave the machine that wrote them.
 - **Gemini CLI** — each message from `~/.gemini/tmp/<project>/chats/*.jsonl`, once: the CLI appends a message again every time it updates it. Cached input is its own count and thoughts are billed as output.
 - **Ollama** — non-Claude models run through Claude Code (`ollama launch claude`: GLM, Kimi, DeepSeek, MiniMax…). Ollama Cloud models are priced at Ollama's own per-token rates from Ratelex; models that ran locally are €0.
 - **Copilot CLI** — per-session, per-model token totals from `~/.copilot/session-state/*/events.jsonl` (older CLIs: `~/.copilot/data.db`), priced at each model's rate. In-editor Copilot usage is not exposed locally and is not counted. Variable subscription charges can be entered as monthly bills in Prices & settings.
-- **OpenClaw agents** — every `model.completed` event in each agent's own database (`~/.openclaw/agents/<id>/agent/openclaw-agent.sqlite`), read incrementally by the event's timestamp. The **agent is the project** (`nova`, `rex`, `forge`), the session key says whether a person, a schedule or another agent started the run, and a model someone else hosts is named by its host (`ollama/…`, `openrouter/…`) so the rate card prices it correctly. OpenClaw carries **no subscription of its own**: its agents run on the plans already counted above, mostly Claude Max.
+- **OpenClaw agents** — every `model.completed` event in each agent's own database (`~/.openclaw/agents/<id>/agent/openclaw-agent.sqlite`), read incrementally by the event's timestamp. The **agent is the project** (`nova`, `rex`, `forge`), the session key says whether a person, a schedule or another agent started the run, and a model someone else hosts is named by its host (`ollama/…`, `openrouter/…`) so the rate card prices it correctly. Newer OpenClaw versions compress these events with Brotli, which the collector reads through Node (`METERLEX_NODE` names one that isn't on the usual paths); an event it can't read is kept for the next run. OpenClaw carries **no subscription of its own**: its agents run on the plans already counted above, mostly Claude Max.
 - **Hermes Agent** — each session's usage per model, from Hermes's own database (`~/.hermes/state.db`, and each profile's under `~/.hermes/profiles/`). Side work Hermes does with another model (titles, compression, vision) is kept apart from the agent's own loop, and usage that only the session row holds (a gateway writes running totals there) goes to the session's model. A run traced by [NeMo Relay](https://github.com/NVIDIA/nemoclaw-community) also leaves an ATIF trajectory, and the tutorial runs delete their Hermes home on exit, so the collector reads those too, from the folder given with `setup --path hermes_relay=DIR`. Both name a session by Hermes's own id and use the same key, so a session found in both is stored once. A model someone else hosts is named by its host, as for OpenClaw; NVIDIA's free endpoint has no rate and costs nothing. Hermes pays per call, so it has **no subscription**.
 - **Machines** — every turn records the machine it came from, and each machine's projects are stored as a full path, a folder name or a hash, as you choose per machine.
 
@@ -322,6 +322,28 @@ The view (Quota → **API credit**) shows:
 
 The amounts are the costs after discounts, before the credit takes them.
 
+#### Without an Admin key
+
+An individual Console org can't make an Admin key, but its billing page shows
+the credit left. On the same view, type that balance, with the whole credit and
+its next renewal the first time. Meterlex keeps every balance and follows the
+credit from there:
+
+- between two balances it is shared out by what the agents' replies cost: the
+  OpenClaw turns whose provider is `anthropic`, at API prices;
+- after the last one it is that balance plus what the replies have cost since,
+  raised by as much as the credit went down more than the replies cost up to
+  that balance (apps call Claude too, and OpenClaw doesn't record every call);
+- a balance typed while the credit is still whole marks where its spending
+  starts: replies before it were paid some other way.
+
+So the figures are exact at each balance and an estimate in between, and the
+page says which. The pace is measured now, the rate over the last seven days,
+and a balance over ten days old is flagged. **By agent** gives each agent's
+replies since the credit renewed, their share of it and their last seven days;
+*Everything else* is what left the credit and is no reply on record. An Admin
+key, once the collector has one, takes over.
+
 ### ElevenLabs credits
 
 ElevenLabs bills text to speech in credits a month: a limit, a count, and the
@@ -465,6 +487,7 @@ backend/
   main.py           FastAPI application and REST API
   ingest.py         Stores collectors' batches: one row per reply, tool attribution, pricing
   machines.py       Machine keys (stored hashed)
+  claude_credit.py  The Claude API credit without an Admin key: typed balances, and the agents' replies between them
   credits.py        ElevenLabs credits and the Claude API credit: the month, pace and projection from the collector's readings
   prepaid.py        OpenRouter and OpenAI balances: what is left, the spend by day, how long it lasts
   manage.py         Admin commands: machine keys, legacy dedupe, quota plan
@@ -562,6 +585,8 @@ paths.
 | `GET` | `/api/credits` | `?provider=elevenlabs`: the metered month: the latest reading and whether it is stale, the plan, the window from the reset before to the reset ahead, used / limit / left and %, pace and projection with the day the credits run out, what a day can spend to last to the reset, the last seven days' average, credits per UTC day, and `keys`: each API key's credits against its cap, its share of the month and when it reaches its cap. `reading: null` before the first one |
 | `GET` | `/api/credits?provider=openrouter\|openai` | A prepaid account (`kind: "prepaid"`), in dollars: the latest reading and whether it is stale, bought / used (OpenRouter) or the balance typed and what was spent since (OpenAI), what is left, the rate a day over the last seven days, how many days it lasts and when it runs out, what went today / in 7 days / this month, and 30 UTC days of spend |
 | `PUT` | `/api/credits/openai/balance` | `{"usd": 12.34, "topped_up": "2026-10-07"}`: the balance on the OpenAI billing page now (`null` clears it) and, optionally, the day of the last top-up; returns the OpenAI view |
+| `GET` | `/api/credits?provider=anthropic` | The Claude API credit, in micro-dollars, in the shape of the metered month: from the Console's costs with an Admin key (`keys` are workspaces), or from typed balances (`source: "balance"`), with `balance` (the last one, what the estimate added since and by how much it raised the replies' cost), `agents`, `other_used` and each day's agents |
+| `PUT` | `/api/credits/anthropic/balance` | `{"usd": 62.5}`: the credit left on the Console's billing page now (`null` takes the last one back). The first comes with `"credit": 100, "renews_at": "2027-02-01T09:00:00Z"`; `"at"` dates a balance read earlier. Returns the credit's view |
 | `GET` | `/api/sessions/{session_id}/usage` | One session's turns, tokens (input, output, cache), cost in EUR and USD, the same per model, first and last turn, and active seconds (gaps between turns, each capped at 5 minutes). `?from=` / `?to=` (ISO 8601, UTC without an offset) limit it to `[from, to)`. Subagent turns are stored under the parent session's id, so they are included. An unknown id answers `found: false` with zeros. Worklex uses it for the cost of each issue |
 | `GET` | `/api/summary` | Per-tool cost summary with subscription comparison (`?machine=` filters) |
 | `GET` | `/api/projects/mine` | The project labels stored for the calling machine (collector key) |

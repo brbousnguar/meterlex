@@ -29,6 +29,7 @@ class UsageTurn(SQLModel, table=True):
     machine: str = Field(default=HUB_MACHINE, index=True)
     origin: Optional[str] = None        # interactive | automated | subagent
     branch: Optional[str] = None        # git branch of the working folder (Claude Code), or its label
+    provider: Optional[str] = None      # who billed the reply, when the harness says it (OpenClaw, #115)
     input_tokens: int = 0
     output_tokens: int = 0
     cache_read: int = 0

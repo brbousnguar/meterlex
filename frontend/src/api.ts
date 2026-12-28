@@ -340,9 +340,9 @@ export type Credits = {
     runs_out_at: string | null;
   } | null;
   per_day_to_reset?: number | null;
-  recent_per_day?: number;
+  recent_per_day?: number | null;
   /** credits by UTC day, from the reset's day to the reset ahead */
-  days?: { day: string; used: number; current: boolean; future: boolean }[];
+  days?: { day: string; used: number; current: boolean; future: boolean; agents?: { name: string; used: number }[] }[];
   /** the month by API key, most used first (#99); empty before the collector sends them */
   keys?: CreditKey[];
   /** the keys' own month when it isn't the credits' (#109: Console workspace limits reset on the 1st, UTC) */
@@ -358,6 +358,39 @@ export type Credits = {
   } | null;
   /** the month's limit as the plan's own credits plus what the month before carried over (#103) */
   split?: { plan: number; carried: number; plan_used_pct: number | null } | null;
+  /** the Claude API credit without an Admin key (#115): from the balances typed off the Console's billing page, and
+   *  the cost of the agents' replies between them and since. Amounts in micro-dollars. */
+  source?: "balance";
+  balance?: {
+    at: string;
+    left: number;
+    /** false once the credit renewed after it */
+    this_cycle: boolean;
+    /** what the estimate added since the balance */
+    since: number;
+    /** by how much more the credit went down than the replies cost, which the estimate adds to them */
+    raised_pct: number;
+    counts_from: string;
+  };
+  agents?: CreditAgent[];
+  agents_used?: number;
+  /** what left the credit and is no agent's reply on record */
+  other_used?: number;
+  agents_to?: string | null;
+  /** the days the rate was taken over */
+  rate_days?: number | null;
+};
+
+/** One agent's replies paid by the Claude API credit, since it renewed (#115). */
+export type CreditAgent = {
+  name: string;
+  used: number;
+  /** of all that left the credit */
+  share_pct: number;
+  replies: number;
+  /** in the last seven days */
+  week: number;
+  last_at: string;
 };
 
 /** One API key's month against its own cap, set on the collector since ElevenLabs doesn't say it (#99). */
@@ -410,6 +443,9 @@ export const api = {
   /** the balance read on the OpenAI billing page now; null clears it */
   setOpenAIBalance: (usd: number | null, toppedUp: string | null = null) =>
     put<Prepaid>("/api/credits/openai/balance", { usd, topped_up: toppedUp }),
+  /** the Claude API credit left on the Console's billing page now; null takes the last one back (#115) */
+  setClaudeBalance: (usd: number | null, whole?: { credit: number; renews_at: string }) =>
+    put<Credits>("/api/credits/anthropic/balance", { usd, ...whole }),
   /** credits just bought on the OpenAI billing page, before tax: added to the balance, today the top-up day (#91) */
   addOpenAICredits: (usd: number) => post<Prepaid>("/api/credits/openai/credits", { usd }),
   /** measure the OpenRouter meter from its latest reading; false goes back to the last top-up (#93) */
