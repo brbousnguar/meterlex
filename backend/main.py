@@ -23,6 +23,7 @@ import pricing
 import ingest
 import machines
 import quota as quota_view
+import claude_credit
 import credits as credits_view
 import prepaid
 
@@ -846,7 +847,62 @@ def api_credits(provider: str = Query("elevenlabs"), session: Session = Depends(
         return prepaid.view(session, datetime.utcnow(), LOCAL_TZ, provider)
     if provider not in credits_view.PROVIDERS:
         raise HTTPException(404, f"unknown provider {provider!r}")
-    return credits_view.view(session, datetime.utcnow(), LOCAL_TZ, provider)
+    now = datetime.utcnow()
+    out = credits_view.view(session, now, LOCAL_TZ, provider)
+    if provider == claude_credit.PROVIDER and out["reading"] is None:
+        return claude_credit.view(session, now, LOCAL_TZ)      # no Admin key: from the balances typed (#115)
+    return out
+
+
+@app.put("/api/credits/anthropic/balance")
+def put_anthropic_balance(payload: dict, session: Session = Depends(get_session)):
+    """The Claude API credit left on the Console's billing page, in dollars ({"usd": 62.5}); null takes
+    the last one back (#115). The first one comes with the whole credit and one of its renewals
+    ("credit": 100, "renews_at": "2027-02-01T09:00:00Z"), which are kept. "at" gives a balance read
+    earlier its own time. Times are ISO 8601, UTC without an offset. Returns the credit's view."""
+    now = datetime.utcnow()
+
+    def dollars(key: str) -> Optional[float]:
+        if payload.get(key) is None:
+            return None
+        try:
+            n = float(payload[key])
+        except (TypeError, ValueError):
+            raise HTTPException(400, f"{key} must be a number of dollars")
+        if not 0 <= n <= 1_000_000:
+            raise HTTPException(400, f"{key} must be between 0 and 1,000,000")
+        return n
+
+    def moment(key: str, first: datetime, last: datetime) -> Optional[datetime]:
+        if payload.get(key) is None:
+            return None
+        try:
+            at = datetime.fromisoformat(str(payload[key]).replace("Z", "+00:00"))
+        except ValueError:
+            raise HTTPException(400, f"{key} must be a time, ISO 8601")
+        at = at if at.tzinfo is None else at.astimezone(timezone.utc).replace(tzinfo=None)
+        if not first <= at <= last:
+            raise HTTPException(400, f"{key} is out of range")
+        return at
+
+    if "usd" not in payload:
+        raise HTTPException(400, "usd is missing")
+    usd, credit = dollars("usd"), dollars("credit")
+    if credit == 0:
+        raise HTTPException(400, "credit must be more than 0")
+    at = moment("at", now - timedelta(days=62), now + timedelta(minutes=1)) or now
+    renews_at = moment("renews_at", now - timedelta(days=366), now + timedelta(days=62))
+    if usd is None:
+        if not claude_credit.drop_last_balance(session):
+            raise HTTPException(409, "no balance to take back")
+    else:
+        try:
+            claude_credit.save_balance(session, usd, min(at, now), credit, renews_at)
+        except claude_credit.NeedsSetup as e:
+            raise HTTPException(409, str(e))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+    return claude_credit.view(session, datetime.utcnow(), LOCAL_TZ)
 
 
 @app.put("/api/credits/openai/balance")

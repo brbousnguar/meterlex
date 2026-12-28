@@ -236,6 +236,7 @@ h1, h2, h3, .fig, [data-fig] {
 .section.bare > .section-head { border-bottom-style: solid; }
 .section-title { font-weight: 650; font-size: 1.22rem; line-height: 1.2; letter-spacing: -.01em; }
 .section-note { margin-left: auto; font-size: .8rem; color: var(--ink-2); }
+.section-note a { color: var(--accent-ink); font-weight: 600; }
 /* A "see all" note is still a tap target (WCAG 2.5.8). */
 button.section-note { min-height: 30px; padding: 4px 2px 4px 10px; font-weight: 600; color: var(--accent-ink); }
 
@@ -688,6 +689,7 @@ a.linkout::after { content: "↗"; margin-left: auto; color: var(--accent-ink); 
 .key-meter i { position: absolute; top: 0; bottom: 0; display: block; }
 .key-fill { left: 0; background: var(--meter, var(--h-claude)); }
 .key-fill.alarm { background: var(--over); }
+.key-fill.rest { background: var(--ink-3); }     /* what is no agent's (#115) */
 .key-now { width: 2px; margin-left: -1px; top: -3px !important; bottom: -3px !important; background: var(--ink); }
 .key-sub { grid-column: 1 / -1; }
 .key-hint { margin-top: 10px; }

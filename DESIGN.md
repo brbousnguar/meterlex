@@ -88,6 +88,9 @@ two harnesses can end up neighbours:
   its own nearest are teal at 10.8 (CVD) and ink / the lilac tile at 16.2 / 16.1
   (normal vision), and it sits 19.1 from `--over`.
 
+On the API credit view (#115) every agent's bar is the Claude clay and *Everything else* is `--ink-3`:
+the bars rank one measure, so an agent has a name and no colour of its own.
+
 **ElevenLabs** (added 2026-10-25, #73) is not a harness: it is a metered service with
 a tab of its own (Credits, #75), and its meter, month line and day bars never sit beside a harness.
 It takes `--h-elevenlabs: #000000`, black, its own brand colour. Run against the set

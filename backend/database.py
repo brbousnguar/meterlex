@@ -49,6 +49,8 @@ def _migrate_columns(target):
             conn.exec_driver_sql("ALTER TABLE usage_turns ADD COLUMN origin VARCHAR")
         if "branch" not in turn_cols:
             conn.exec_driver_sql("ALTER TABLE usage_turns ADD COLUMN branch VARCHAR")
+        if "provider" not in turn_cols:
+            conn.exec_driver_sql("ALTER TABLE usage_turns ADD COLUMN provider VARCHAR")   # who billed it (#115)
         quota_cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(quota_readings)")}
         if quota_cols and "plan" not in quota_cols:
             conn.exec_driver_sql("ALTER TABLE quota_readings ADD COLUMN plan VARCHAR")

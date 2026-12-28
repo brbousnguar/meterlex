@@ -25,6 +25,7 @@ it, and so does `uv run meterlex_collector.py …` on Windows.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import math
@@ -45,7 +46,7 @@ from pathlib import Path
 from typing import Iterator, Optional
 from urllib.parse import urlencode, urlparse
 
-VERSION = "0.13.0"
+VERSION = "0.14.0"
 BATCH = 1000               # turns per POST
 SPOOL_MAX = 500_000        # unsent turns kept on disk before the oldest are dropped
 HOME = Path.home()
@@ -145,11 +146,12 @@ TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_read", "cache_write", "r
 
 def turn(source, session_id, turn_key, project, model_id, ts, inp=0, out=0, cache_read=0,
          cache_write=0, reasoning=0, total=None, origin=None, snapshot=False, alt_keys=None,
-         branch=None) -> dict:
+         branch=None, provider=None) -> dict:
     """One usage record, the hub's wire format. `snapshot` rows (a whole
     session's running totals) replace their previous values on the hub.
     `alt_keys` are older keys the same usage was once stored under, so the hub
-    can fold those rows into this one."""
+    can fold those rows into this one. `provider` is who billed the reply, when
+    the harness says it."""
     t = {
         "source": source, "session_id": str(session_id), "turn_key": str(turn_key),
         "project": project or "", "model_id": model_id or "unknown", "ts": ts or _now(),
@@ -160,6 +162,8 @@ def turn(source, session_id, turn_key, project, model_id, ts, inp=0, out=0, cach
     }
     if branch:
         t["branch"] = branch
+    if provider:
+        t["provider"] = str(provider)
     if alt_keys:
         t["alt_keys"] = list(alt_keys)
     return t
@@ -803,6 +807,91 @@ def _hosted_model(provider: str, model_id: str) -> str:
     return model_id
 
 
+# Node's zlib reads Brotli; it gets one base64 blob per line and answers with a
+# JSON list of the texts, null for a blob it could not read.
+_BROTLI_JS = (
+    "const z=require('zlib');let s='';process.stdin.setEncoding('utf8');"
+    "process.stdin.on('data',d=>s+=d);process.stdin.on('end',()=>{"
+    "const out=s.split('\\n').filter(Boolean).map(b=>{try{"
+    "return z.brotliDecompressSync(Buffer.from(b,'base64')).toString('utf8')}catch(e){return null}});"
+    "process.stdout.write(JSON.stringify(out))})")
+BROTLI_CHUNK = 200
+
+
+def node_binary() -> Optional[str]:
+    """launchd runs the collector without a PATH, so look where Node lives."""
+    for cand in (os.environ.get("METERLEX_NODE"), shutil.which("node"),
+                 str(Path.home() / ".local" / "bin" / "node"), "/opt/homebrew/bin/node", "/usr/local/bin/node"):
+        if cand and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
+def brotli_decode(blobs: list) -> Optional[list]:
+    """The texts of Brotli blobs, None for a blob that does not decode. The
+    whole answer is None when Node is missing or fails."""
+    if not blobs:
+        return []
+    node = node_binary()
+    if not node:
+        return None
+    out: list = []
+    for i in range(0, len(blobs), BROTLI_CHUNK):
+        part = blobs[i:i + BROTLI_CHUNK]
+        try:
+            res = subprocess.run(
+                [node, "-e", _BROTLI_JS], capture_output=True, text=True, encoding="utf-8", timeout=300,
+                input="\n".join(base64.b64encode(bytes(b)).decode() for b in part))
+            texts = json.loads(res.stdout) if res.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError, ValueError):
+            texts = None
+        if not isinstance(texts, list) or len(texts) != len(part):
+            return None
+        out.extend(texts)
+    return out
+
+
+def _openclaw_events(con: sqlite3.Connection, agent: str, since: int) -> tuple[list, Optional[int]]:
+    """(created_at, event text) for each event after `since`, and the created_at
+    the watermark must stay below, if any.
+
+    OpenClaw stores its newer events Brotli-compressed in `event_payload` and
+    leaves `event_json` empty (#115). An event that can't be read for want of a
+    decoder (Node missing, a codec this file doesn't know) holds the watermark
+    just before it, so the next run, or a fixed collector, reads it again."""
+    cols = {r[1] for r in con.execute("PRAGMA table_info(trajectory_runtime_events)")}
+    if {"event_payload", "event_codec"} <= cols:
+        raw = con.execute("SELECT created_at, event_json, event_payload, event_codec "
+                          "FROM trajectory_runtime_events WHERE created_at > ? ORDER BY created_at", (since,)).fetchall()
+    else:
+        raw = [(at, text, None, None) for at, text in con.execute(
+            "SELECT created_at, event_json FROM trajectory_runtime_events "
+            "WHERE created_at > ? ORDER BY created_at", (since,))]
+
+    packed = [i for i, (_, text, blob, codec) in enumerate(raw) if not text and blob is not None and codec]
+    br = [i for i in packed if raw[i][3] == "br"]
+    texts = brotli_decode([raw[i][2] for i in br])
+    decoded = dict(zip(br, texts)) if texts is not None else {}
+
+    held = next((i for i in packed if i not in decoded), None)
+    held_at = None if held is None else _to_int(raw[held][0])
+    rows, broken = [], 0
+    for i, (at, text, _, _) in enumerate(raw):
+        if held_at is not None and _to_int(at) >= held_at:
+            break
+        if i in decoded:
+            text = decoded[i]
+            broken += text is None
+        rows.append((at, text))
+    if held is not None:
+        why = (f"codec {raw[held][3]!r} unknown" if raw[held][3] != "br"
+               else "Node not found or failed (set METERLEX_NODE)")
+        print(f"openclaw {agent}: compressed events from {_ms_ts(held_at)} held back, {why}", file=sys.stderr)
+    if broken:
+        print(f"openclaw {agent}: {broken} compressed event(s) did not decode, skipped", file=sys.stderr)
+    return rows, held_at
+
+
 def read_openclaw(root: Path, state: dict, full: bool) -> Iterator[dict]:
     for db in sorted(root.glob("agents/*/agent/openclaw-agent.sqlite")):
         agent = db.parent.parent.name
@@ -813,10 +902,8 @@ def read_openclaw(root: Path, state: dict, full: bool) -> Iterator[dict]:
         watermark = 0 if full else int(seen.get("watermark") or 0)
         try:
             con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
-            rows = con.execute(
-                "SELECT created_at, event_json FROM trajectory_runtime_events "
-                "WHERE created_at > ? ORDER BY created_at", (watermark,),
-            ).fetchall()
+            rows, held = _openclaw_events(con, agent, watermark)
+            con.close()
         except sqlite3.Error:
             continue
         newest = watermark
@@ -842,8 +929,10 @@ def read_openclaw(root: Path, state: dict, full: bool) -> Iterator[dict]:
                 cache_read=_to_int(usage.get("cacheRead")), cache_write=_to_int(usage.get("cacheWrite")),
                 total=_to_int(usage.get("total")) or None,
                 origin=_openclaw_origin(event.get("sessionKey") or ""),
+                provider=event.get("provider"),
             )
-        con.close()
+        if held is not None:
+            newest = min(newest, held - 1)
         _mark(state, key, db, 0, watermark=newest)
 
 
