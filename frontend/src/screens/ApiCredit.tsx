@@ -17,7 +17,7 @@ import { Meter } from "./Quota";
    Without an Admin key (#115: an individual Console org can't make one) the same view stands on the balance
    he types from the Console's billing page (`c.balance`). The hub follows the credit between balances with
    what the agents' replies cost, so the figures run to now, exact at each balance and an estimate elsewhere,
-   and the workspaces give way to the agents. Where the hub can open that page itself (#117), its button comes
+   and the workspaces give way to the agents, then to the apps that report their own calls (#119). Where the hub can open that page itself (#117), its button comes
    first, and typing is the other way in. */
 
 const ALARM_PCT = 90;
@@ -109,17 +109,22 @@ function Cycle({ c, onSaved, reader }: { c: Credits; onSaved: (c: Credits) => vo
   // an agent that took a few cents once is named, not given a bar of nothing
   const agents = (c.agents ?? []).filter((a) => a.share_pct >= 0.1);
   const few = (c.agents ?? []).filter((a) => a.share_pct < 0.1);
+  // the apps spend little each: every one that called is listed, so none hides behind "a few more"
+  const apps = c.apps ?? [];
+  const appsFrom = c.apps_from && c.apps_from > (b?.counts_from ?? "") ? c.apps_from : b?.counts_from ?? w.start;
+  const counted = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
   const points: BarPoint[] = (c.days ?? []).map((d) => {
     const at = `${d.day}T12:00:00Z`;
     if (b) {
-      const who = d.agents ?? [];
+      const inApps = d.apps ?? [];
+      const who = [...(d.agents ?? []), ...inApps].sort((x, y) => y.used - x.used);
       const all = who.reduce((a, x) => a + x.used, 0);
       return {
         key: d.day,
         label: String(Number(d.day.slice(8))),
         title: `${dayDate(at)}${d.current ? " (today, so far)" : ""}`,
         value: all / 1e6, tokens: 0, cost_eur: 0,
-        note: `${who.length} ${who.length === 1 ? "agent" : "agents"} · ≈ ${usd(d.used)} left the credit in all`,
+        note: `${counted(who.length - inApps.length, "agent")}${inApps.length ? `, ${counted(inApps.length, "app")}` : ""} · ≈ ${usd(d.used)} left the credit in all`,
         models: who.map((x) => ({ key: x.name, label: x.name, value: x.used / 1e6 })),
         fill: d.future ? "var(--surface-2)" : "var(--h-claude)",
       };
@@ -254,7 +259,7 @@ function Cycle({ c, onSaved, reader }: { c: Credits; onSaved: (c: Credits) => vo
             <h2 className="section-title">By agent</h2>
             <div className="section-note">since {dayDate(b.counts_from)}, what their replies cost at API prices</div>
           </div>
-          {agents.length || few.length ? (
+          {agents.length || few.length || apps.length ? (
             <div className="rank">
               {agents.map((a) => <AgentRow key={a.name} a={a} />)}
               {few.length > 0 && (
@@ -262,13 +267,31 @@ function Cycle({ c, onSaved, reader }: { c: Credits; onSaved: (c: Credits) => vo
                           used={few.reduce((n, a) => n + a.used, 0)} share={few.reduce((n, a) => n + a.share_pct, 0)}
                           sub={few.length === 1 ? "a few cents" : few.map((a) => a.name).join(", ")} />
               )}
+              {apps.length > 0 && used ? (
+                <SpendRow name="Apps" used={c.apps_used ?? 0} share={(100 * (c.apps_used ?? 0)) / used}
+                          sub={`${counted(apps.length, "app")}, each one below`} />
+              ) : null}
               {!!c.other_used && used ? (
                 <SpendRow rest name="Everything else" used={c.other_used} share={(100 * c.other_used) / used}
-                          sub="apps, other keys, and agent calls OpenClaw doesn't record" />
+                          sub={!apps.length ? "apps, other keys, and agent calls OpenClaw doesn't record"
+                            : appsFrom > b.counts_from ? `apps before ${dayDate(appsFrom)}, other keys, and agent calls OpenClaw doesn't record`
+                            : "other keys, and agent calls OpenClaw doesn't record"} />
               ) : null}
             </div>
           ) : <p className="rank-sub">No agent&apos;s reply on this credit yet.</p>}
           {c.agents_to && <p className="rank-sub key-hint">Last reply counted {when(c.agents_to)}.</p>}
+        </section>
+      )}
+
+      {b && apps.length > 0 && (
+        <section className="section">
+          <div className="section-head">
+            <h2 className="section-title">By app</h2>
+            <div className="section-note">since {dayDate(appsFrom)}, what each app&apos;s own calls cost</div>
+          </div>
+          <div className="rank">
+            {apps.map((a) => <AppRow key={a.name} a={a} all={c.apps_used ?? 0} />)}
+          </div>
         </section>
       )}
 
@@ -302,8 +325,8 @@ function Cycle({ c, onSaved, reader }: { c: Credits; onSaved: (c: Credits) => vo
 
       <section className="section">
         <div className="section-head">
-          <h2 className="section-title">{b ? "The agents by day" : "Spent by day"}</h2>
-          <div className="section-note">{b ? "UTC days, what their replies cost" : "UTC days, as the Console counts them"}</div>
+          <h2 className="section-title">{!b ? "Spent by day" : apps.length ? "Agents and apps by day" : "The agents by day"}</h2>
+          <div className="section-note">{b ? `UTC days, what their ${apps.length ? "calls" : "replies"} cost` : "UTC days, as the Console counts them"}</div>
         </div>
         <Bars points={points} unit="money" legend={false} format={{ value: fmtUsd, tick: fmtUsdShort }} />
         {most && least && (
@@ -320,7 +343,8 @@ function Cycle({ c, onSaved, reader }: { c: Credits; onSaved: (c: Credits) => vo
           one: what the agents&apos; replies cost{b.raised_pct > 0 ? `, raised by ${b.raised_pct}%, because the credit went down by that much more than the replies cost up to that balance`
             : b.raised_pct < 0 ? `, lowered by ${-b.raised_pct}%, because the credit went down by that much less than the replies cost up to that balance`
             : ". The balances don't say yet how much the replies miss, so it can be low"}.
-          Typing a new balance corrects it. The agents&apos; own figures come from OpenClaw&apos;s record of each reply.
+          Typing a new balance corrects it. The agents&apos; own figures come from OpenClaw&apos;s record of each reply{apps.length > 0 && <>, the
+          apps&apos; from what Claude Code reports for each call</>}.
         </p>
       ) : <p className="rank-sub quota-note">
         The figures are the Console&apos;s own: the collector on the machine that holds an Admin key asks the
@@ -341,17 +365,25 @@ function AgentRow({ a }: { a: CreditAgent }) {
                    sub={`${a.replies} ${a.replies === 1 ? "reply" : "replies"} · ${a.week ? usd(a.week) : "nothing"} in the last 7 days`} />;
 }
 
-/** `rest`: what is no agent's, in grey. */
-function SpendRow({ name, used, share, sub, rest = false }: { name: ReactNode; used: number; share: number; sub: string; rest?: boolean }) {
+/** One app's part of what the apps spent: of the whole credit, each would be a bar of nothing. */
+function AppRow({ a, all }: { a: CreditAgent; all: number }) {
+  return <SpendRow name={<span className="mono">{a.name}</span>} used={a.used} share={all ? (100 * a.used) / all : 0} of="the apps' spend"
+                   sub={`${a.replies} ${a.replies === 1 ? "call" : "calls"} · ${a.week === a.used ? "all" : a.week ? usd(a.week) : "none"} in the last 7 days`} />;
+}
+
+/** `rest`: what is no agent's, in grey. `of`: what the share is a part of. */
+function SpendRow({ name, used, share, sub, rest = false, of = "the credit spent" }: {
+  name: ReactNode; used: number; share: number; sub: string; rest?: boolean; of?: string;
+}) {
   const part = share < 1 ? "under 1%" : `${share.toFixed(0)}%`;
   return (
     <div className="rank-row key-row">
       <div className="rank-name">{name}</div>
       <div className="rank-value">{usd(used)}</div>
-      <div className="key-meter" role="img" aria-label={`${part} of what left the credit`}>
+      <div className="key-meter" role="img" aria-label={`${part} of ${of}`}>
         <i className={`key-fill${rest ? " rest" : ""}`} style={{ width: `${Math.min(100, share)}%` }} />
       </div>
-      <div className="rank-sub key-sub">{part} of the credit spent · {sub}</div>
+      <div className="rank-sub key-sub">{part} of {of} · {sub}</div>
     </div>
   );
 }

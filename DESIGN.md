@@ -90,6 +90,8 @@ two harnesses can end up neighbours:
 
 On the API credit view (#115) every agent's bar is the Claude clay and *Everything else* is `--ink-3`:
 the bars rank one measure, so an agent has a name and no colour of its own.
+The apps (#119) are one clay line in that list, then a list of their own whose bars are parts of the apps'
+spend: of the whole credit each would be a bar of nothing.
 Reading the balance (#117) is that view's one action, right under the reading: one Atlas button, typing as
 a text link beside it. While it goes, the button gives its place to what it does, the seconds, a clay bar on
 `--surface-2` and **Stop**.

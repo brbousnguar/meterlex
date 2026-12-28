@@ -342,8 +342,43 @@ So the figures are exact at each balance and an estimate in between, and the
 page says which. The pace is measured now, the rate over the last seven days,
 and a balance over ten days old is flagged. **By agent** gives each agent's
 replies since the credit renewed, their share of it and their last seven days;
-*Everything else* is what left the credit and is no reply on record. An Admin
+*Everything else* is what left the credit and is on no record. Apps that report
+their own calls get a line there and a list of their own (next section). An Admin
 key, once the collector has one, takes over.
+
+#### Claude calls from your own apps
+
+An app built on the [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview)
+runs the Claude Code CLI, and the CLI can
+[report its usage](https://code.claude.com/docs/en/monitoring-usage) over
+OpenTelemetry. Point it at the hub and the app shows under **By app**, with no
+change to its code. For an app in a container on the hub's own machine:
+
+```yaml
+    environment:
+      CLAUDE_CODE_ENABLE_TELEMETRY: "1"
+      OTEL_LOGS_EXPORTER: otlp
+      OTEL_EXPORTER_OTLP_LOGS_PROTOCOL: http/json
+      OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: http://host.docker.internal:8692/api/otel/v1/logs
+      OTEL_LOGS_EXPORT_INTERVAL: "1000"
+      OTEL_SERVICE_NAME: my-app          # the name on the page
+```
+
+A process on the machine itself uses `http://127.0.0.1:8692/api/otel/v1/logs`.
+
+- Only for apps that pay with an **API key** of the org the credit belongs to: the
+  hub can't tell a call on a plan from one on a key, and would count both.
+- Of each call the hub keeps the app, the time, the model, the tokens and the cost
+  Claude Code gives. It drops every other event, and the account and session ids.
+  Prompts and answers are not in the events unless `OTEL_LOG_USER_PROMPTS` or its
+  neighbours are set: leave them out.
+- An app is counted from the day it is switched on. What it spent before stays in
+  *Everything else*, and the estimate between balances keeps following the agents'
+  replies alone.
+- Meterlex being down doesn't stop an app: the call goes on, only its record is lost.
+- The intake takes no key. It answers on the hub's loopback port only, and nginx
+  refuses the path.
+- Don't use the `console` exporter in an SDK app: it writes on the output the SDK reads.
 
 #### Reading the balance instead of typing it
 
@@ -519,6 +554,7 @@ backend/
   main.py           FastAPI application and REST API
   ingest.py         Stores collectors' batches: one row per reply, tool attribution, pricing
   machines.py       Machine keys (stored hashed)
+  app_calls.py      Takes the usage events of apps built on the Claude Agent SDK: one row per call
   claude_credit.py  The Claude API credit without an Admin key: its balances, and the agents' replies between them
   console_read.py   Asks the host for a read of the Console's billing page, and says how it goes
   credits.py        ElevenLabs credits and the Claude API credit: the month, pace and projection from the collector's readings
@@ -526,7 +562,7 @@ backend/
   manage.py         Admin commands: machine keys, legacy dedupe, quota plan
   pricing.py        Price resolution: mirrored rate card → Meterlex's fallbacks → free,
                     at the rate in force on the turn's day
-  models.py         SQLModel schema (UsageTurn, Machine, ModelPrice, Setting, ManualBill, CreditReading, CreditDay, CreditKey, BalanceReading)
+  models.py         SQLModel schema (UsageTurn, Machine, ModelPrice, Setting, ManualBill, CreditReading, CreditDay, CreditKey, BalanceReading, AppCall)
   database.py       Engine, session helpers, column migrations
 host/
   console_balance.py  Reads the balance off the Console's billing page when the hub asks (macOS, launchd)
@@ -576,7 +612,8 @@ there. Full-path labels only.
   the folder name or a hash, per machine. A `hash` machine hashes its branch
   names too. The file paths used to pick a reply's project stay on the machine.
 - Each machine sends with its own key, stored on the hub as a SHA-256 hash; a
-  revoked key is refused.
+  revoked key is refused. The apps' usage events carry none, so their intake is
+  reachable from the hub's own machine only.
 - Runtime databases, environment files, coverage output, and browser artifacts
   are ignored by Git.
 - Use synthetic fixtures in issues and pull requests; never upload raw prompts,
@@ -620,9 +657,10 @@ paths.
 | `GET` | `/api/credits` | `?provider=elevenlabs`: the metered month: the latest reading and whether it is stale, the plan, the window from the reset before to the reset ahead, used / limit / left and %, pace and projection with the day the credits run out, what a day can spend to last to the reset, the last seven days' average, credits per UTC day, and `keys`: each API key's credits against its cap, its share of the month and when it reaches its cap. `reading: null` before the first one |
 | `GET` | `/api/credits?provider=openrouter\|openai` | A prepaid account (`kind: "prepaid"`), in dollars: the latest reading and whether it is stale, bought / used (OpenRouter) or the balance typed and what was spent since (OpenAI), what is left, the rate a day over the last seven days, how many days it lasts and when it runs out, what went today / in 7 days / this month, and 30 UTC days of spend |
 | `PUT` | `/api/credits/openai/balance` | `{"usd": 12.34, "topped_up": "2026-10-07"}`: the balance on the OpenAI billing page now (`null` clears it) and, optionally, the day of the last top-up; returns the OpenAI view |
-| `GET` | `/api/credits?provider=anthropic` | The Claude API credit, in micro-dollars, in the shape of the metered month: from the Console's costs with an Admin key (`keys` are workspaces), or from typed balances (`source: "balance"`), with `balance` (the last one, what the estimate added since and by how much it raised the replies' cost), `agents`, `other_used` and each day's agents |
+| `GET` | `/api/credits?provider=anthropic` | The Claude API credit, in micro-dollars, in the shape of the metered month: from the Console's costs with an Admin key (`keys` are workspaces), or from typed balances (`source: "balance"`), with `balance` (the last one, what the estimate added since and by how much it raised the replies' cost), `agents`, `apps` (with `apps_from`, the first call one reported), `other_used` and each day's agents and apps |
 | `PUT` | `/api/credits/anthropic/balance` | `{"usd": 62.5}`: the credit left on the Console's billing page now (`null` takes the last one back). The first comes with `"credit": 100, "renews_at": "2027-02-01T09:00:00Z"`; `"at"` dates a balance read earlier. Returns the credit's view |
 | `GET` `PUT` `DELETE` | `/api/credits/anthropic/read` | The read of the Console's billing page: where it is (`state`, `seconds`, `usual`, `error`), ask for one, stop it. `PUT` answers at once; 409 on a hub without `CONSOLE_READER` |
+| `POST` | `/api/otel/v1/logs` | The usage events of an app's Claude Code CLI, as OTLP logs over HTTP in JSON; keeps `api_request` events, each call once. On the loopback port only: nginx answers 404 |
 | `GET` | `/api/sessions/{session_id}/usage` | One session's turns, tokens (input, output, cache), cost in EUR and USD, the same per model, first and last turn, and active seconds (gaps between turns, each capped at 5 minutes). `?from=` / `?to=` (ISO 8601, UTC without an offset) limit it to `[from, to)`. Subagent turns are stored under the parent session's id, so they are included. An unknown id answers `found: false` with zeros. Worklex uses it for the cost of each issue |
 | `GET` | `/api/summary` | Per-tool cost summary with subscription comparison (`?machine=` filters) |
 | `GET` | `/api/projects/mine` | The project labels stored for the calling machine (collector key) |
