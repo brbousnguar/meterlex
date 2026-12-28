@@ -245,7 +245,10 @@ def serve() -> int:
             return 0                        # a read is going, and it looks again before it leaves
         while True:
             ask, last = load(REQUEST), load(RUN)
-            if not ask.get("id") or ask["id"] == last.get("id") or time.time() - ask.get("at", 0) > OLD_REQUEST:
+            if not ask.get("id") or ask["id"] == last.get("id"):
+                return 0
+            # the file's own time, this machine's: the container's clock can be behind after a sleep
+            if time.time() - REQUEST.stat().st_mtime > OLD_REQUEST:
                 return 0
             one(ask["id"], last.get("usual"))
 

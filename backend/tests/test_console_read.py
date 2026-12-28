@@ -175,9 +175,18 @@ def test_a_page_without_the_credit_or_no_page_at_all(folder, chrome):
 
 def test_an_old_request_is_dropped(folder, chrome):
     sent = chrome()
-    cr.ask(time.time() - cb.OLD_REQUEST - 1)
+    cr.ask()
+    old = time.time() - cb.OLD_REQUEST - 1
+    os.utime(folder / "console-read.request", (old, old))
     cb.serve()
     assert sent == [] and not (folder / "console-read.json").exists()
+
+
+def test_a_container_whose_clock_is_behind_is_served(folder, chrome):
+    sent = chrome()
+    cr.ask(time.time() - 600)
+    cb.serve()
+    assert len(sent) == 1
 
 
 def test_a_read_already_going_is_left_alone(folder, chrome):
